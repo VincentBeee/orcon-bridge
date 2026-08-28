@@ -27,8 +27,21 @@ from dataclasses import dataclass
 
 try:  # keep import failures from taking the whole bridge down
     from ramses_rf.payloads import PAYLOAD_REGISTRY as _PAYLOADS
-except Exception:  # pragma: no cover
+except Exception as _err:  # pragma: no cover
     _PAYLOADS = None
+    _IMPORT_ERROR = _err
+else:
+    _IMPORT_ERROR = None
+
+# True once ramses_rf's payload decoders are importable. When False, every
+# decode_frame() returns None and the bridge is effectively blind — callers
+# should refuse to run rather than publish nothing. (Seen in the wild: a
+# broken ramses_rf wheel from piwheels.org — see requirements.txt.)
+PAYLOADS_AVAILABLE = _PAYLOADS is not None
+
+
+def payloads_import_error() -> str:
+    return "" if _IMPORT_ERROR is None else f"{type(_IMPORT_ERROR).__name__}: {_IMPORT_ERROR}"
 
 _NO_ADDR = "--:------"
 _VERBS = {"I", "W", "RQ", "RP"}

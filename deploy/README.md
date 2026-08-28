@@ -21,6 +21,29 @@ python3 -m venv .venv
 cp .env.example .env        # then edit if broker host / device IDs differ
 ```
 
+**Verify the decoder actually installed** (see the piwheels note below):
+
+```bash
+.venv/bin/python -c "from ramses_rf.payloads import PAYLOAD_REGISTRY as P; print(len(P), 'codes')"
+```
+
+Must print a number (~50), not a traceback. If it fails, `requirements.txt`
+already works around it — re-run the `pip install`; if it still fails, force
+the PyPI wheel:
+
+```bash
+.venv/bin/pip install --no-cache-dir --force-reinstall \
+  --index-url https://pypi.org/simple "ramses_rf==0.60.1"
+```
+
+> **Why:** Raspberry Pi OS's `/etc/pip.conf` adds `piwheels.org` as an extra
+> index, and piwheels serves a **broken `ramses_rf` 0.60.1 wheel** (3.9 kB,
+> metadata only, no package). pip prefers it; `import ramses_rf` then fails,
+> and the bridge would run but decode nothing. `requirements.txt` pins
+> `ramses_rf` to the real PyPI wheel by URL to dodge this. The bridge also
+> now refuses to start if the decoders aren't importable (loud CRITICAL in
+> the journal + `failed` unit state) rather than publishing silence.
+
 `.env` is git-ignored and lives only on the Pi. `src/main.py` reads it
 from the working directory via `python-dotenv`, and the service sets
 `WorkingDirectory=` to the checkout, so no `EnvironmentFile=` is needed.

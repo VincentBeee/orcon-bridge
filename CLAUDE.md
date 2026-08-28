@@ -290,21 +290,39 @@ There are also stale `script.orcon_*` entities from the old ramses_cc setup
      until their datatype branch is verified. Read-back confirm every write.
 6. **Boost durations.** Only 60 min / 13 h are live-verified; confirm an
    arbitrary `--boost 30` actually takes before trusting it in HA.
-7. **Deploy to the Pi.** 🔶 IN PROGRESS — Mac side done.
-   - Repo is `git init`'d (branch `main`) and pushed to
-     `https://github.com/VincentBeee/orcon-bridge`.
-   - `deploy/orcon-bridge.service` (systemd unit, runs
-     `.venv/bin/python src/main.py`, `WorkingDirectory` = checkout so
-     `load_dotenv()` finds `.env`) + `deploy/README.md` (clone → venv →
-     `pip install -r requirements.txt` → `cp .env.example .env` →
-     `--read-only` smoke test → install unit → `enable --now`).
-   - **Left for Vincent, on the Pi** (`/home/vincentbee/orcon-bridge`,
-     user `vincentbee` — adjust the unit if that's wrong): run the
-     `deploy/README.md` steps. Not a container. `.env` lives only on the
-     Pi (git-ignored).
-   - Commits for this repo carry **no `Co-Authored-By: Claude` trailer**
-     (Vincent's rule).
-
+7. **Deploy to the Pi.** ✅ DONE — running on the Pi as a systemd service
+   (`orcon-bridge.service`), `enabled` (starts on boot), verified live
+   2026-08-28.
+   - Repo `git init`'d (branch `main`), pushed to
+     `https://github.com/VincentBeee/orcon-bridge`. Commits carry **no
+     `Co-Authored-By: Claude` trailer** (Vincent's rule).
+   - Pi = host `Homebridge` (`10.74.1.122`), user `vincentbee`, checkout
+     `/home/vincentbee/orcon-bridge`, `.venv` (system Python 3.13),
+     Debian 13. `.env` copied from `.env.example` (identical, no secrets),
+     lives only on the Pi.
+   - `deploy/orcon-bridge.service` (runs `.venv/bin/python src/main.py`,
+     `WorkingDirectory` = checkout so `load_dotenv()` finds `.env`,
+     `Restart=on-failure`) + `deploy/README.md` (clone → venv → install →
+     `.env` → verify decoder → smoke test → install unit → `enable --now`
+     + update/logs/one-shot notes).
+   - **piwheels gotcha (cost an hour):** Raspberry Pi OS `/etc/pip.conf`
+     adds `piwheels.org` as an extra index; piwheels serves a **broken
+     `ramses_rf` 0.60.1 wheel** (3.9 kB, `.dist-info` only, no package).
+     pip preferred it → `import ramses_rf` failed → `parser._PAYLOADS`
+     silently `None` → bridge ran but decoded **nothing** (HA showed only
+     stale retained values from earlier Mac runs). Fixes applied:
+     `requirements.txt` pins `ramses_rf` to the real PyPI wheel **by URL**;
+     `parser.py` exposes `PAYLOADS_AVAILABLE` + `payloads_import_error()`;
+     `main.py` `_require_payloads()` makes every mode abort loudly
+     (CRITICAL, exit 1) instead of running blind.
+   - Live-verified after the fix: service `active`, MQTT connected,
+     31DA/1298/2411 frames decoding, ~39 discovery configs + live state
+     published, HA "Start boost" button → 22F3 to the fan works
+     end-to-end.
+8. **Activity log: split "sent" from "confirmed".** Vincent wants the
+   activity log to say explicitly *"signal sent"* on one line and a
+   *separate* line for the machine's confirmation (i.e. the fan's 31DA/param
+   read-back), not collapse both into one "Boost started" entry.
 
 ## Style / conventions
 

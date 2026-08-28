@@ -1,3 +1,11 @@
 paho-mqtt>=2.1.0
-ramses_rf>=0.60.1
 python-dotenv>=1.0.1
+
+# ramses_rf is pinned to the PyPI wheel *by URL* on purpose. Raspberry Pi OS
+# ships /etc/pip.conf with `extra-index-url = https://www.piwheels.org/simple`,
+# and piwheels serves a BROKEN build of ramses_rf 0.60.1 — a 3.9 kB wheel with
+# only the .dist-info, no package. pip silently prefers it, `import ramses_rf`
+# then fails, and parser.py degrades to "decode nothing" (_PAYLOADS = None).
+# The URL below is the real 519 kB wheel from PyPI (immutable pythonhosted
+# path). If you bump the version, re-pin from https://pypi.org/pypi/ramses_rf/<v>/json.
+ramses_rf @ https://files.pythonhosted.org/packages/03/84/d6a6e064c645eed61abc66cf2bed55140d879e3960040a5c4380b9b1e139/ramses_rf-0.60.1-py3-none-any.whl

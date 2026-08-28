@@ -21,7 +21,10 @@ from dotenv import load_dotenv
 sys.path.insert(0, os.path.dirname(__file__))
 
 from mqtt_bridge import RamsesMqttBridge  # noqa: E402
-from parser import decode_frame, split_frame, CODE_NAMES  # noqa: E402
+from parser import (  # noqa: E402
+    decode_frame, split_frame, CODE_NAMES,
+    PAYLOADS_AVAILABLE, payloads_import_error,
+)
 from commands import (  # noqa: E402
     KNOWN_COMMANDS, PARAMS, build_boost, build_param_read, build_param_write,
 )
@@ -69,7 +72,21 @@ def _activity_for(cfg: dict, bridge) -> ActivityLog:
     return ActivityLog(bridge, f"orconbridge/{cfg['fan_id'].replace(':', '_')}")
 
 
+def _require_payloads() -> None:
+    """The bridge is useless without ramses_rf's decoders — refuse to run
+    (loudly) rather than connect and publish nothing. See parser.py /
+    requirements.txt for the piwheels-serves-a-broken-wheel case."""
+    if PAYLOADS_AVAILABLE:
+        return
+    logger.critical("ramses_rf payload decoders are NOT importable (%s). Every "
+                    "frame would decode to nothing. Fix the install "
+                    "(pip install -r requirements.txt) and restart. Aborting.",
+                    payloads_import_error() or "unknown import error")
+    sys.exit(1)
+
+
 def run_read_only(cfg: dict, show_all: bool = False) -> None:
+    _require_payloads()
     bridge = RamsesMqttBridge(cfg["mqtt_host"], cfg["mqtt_port"], cfg["gateway_id"],
                                cfg["mqtt_username"], cfg["mqtt_password"])
 
@@ -145,6 +162,7 @@ def run_boost(cfg: dict, spec: str) -> None:
 
 def run_scan_params(cfg: dict) -> None:
     """RQ every known 2411 parameter and print the decoded RP. Read-only / safe."""
+    _require_payloads()
     bridge = RamsesMqttBridge(cfg["mqtt_host"], cfg["mqtt_port"], cfg["gateway_id"],
                                cfg["mqtt_username"], cfg["mqtt_password"])
 
@@ -185,6 +203,7 @@ def run_set_param(cfg: dict, spec: str) -> None:
         logger.error("unknown parameter %s. Known: %s", pid, list(PARAMS))
         sys.exit(1)
     target = float(raw)
+    _require_payloads()
     desc, _min, _max, precision, _dtype, unit = PARAMS[pid]
 
     try:
@@ -274,6 +293,7 @@ def run_remove_ha(cfg: dict) -> None:
 
 def run_full_bridge(cfg: dict) -> None:
     add_file_logging(cfg)
+    _require_payloads()
     bridge = RamsesMqttBridge(cfg["mqtt_host"], cfg["mqtt_port"], cfg["gateway_id"],
                                cfg["mqtt_username"], cfg["mqtt_password"])
     bridge.set_will(f"orconbridge/{cfg['fan_id'].replace(':', '_')}/availability",
