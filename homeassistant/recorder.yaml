@@ -1,0 +1,34 @@
+# Orcon HRC — Recorder / history retention
+# ===================================================================
+# Merge into configuration.yaml (there can only be ONE `recorder:` key —
+# combine with any existing one). (CLAUDE.md "Still to do" #3.)
+#
+# Decision
+# --------
+# HA's default `purge_keep_days` is 10. For this project the whole point
+# is watching behaviour *over time*, so:
+#
+#   * keep 30 days of detailed (per-state-change) history — enough to
+#     eyeball a week or a month, without letting the SQLite DB balloon;
+#   * rely on LONG-TERM STATISTICS for anything older. HA keeps hourly
+#     mean/min/max forever for every entity with
+#     `state_class: measurement` (the bridge now sets that on all
+#     metrics). The `statistics-graph` cards in lovelace-orcon.yaml read
+#     those, so trends stay visible long after 30 days.
+#
+# If DB size is a concern, MariaDB/Postgres handles this far better than
+# the default SQLite; or drop `purge_keep_days` back to 10 and lean
+# entirely on statistics for the metrics.
+# ===================================================================
+
+recorder:
+  purge_keep_days: 30
+  commit_interval: 5
+  exclude:
+    entities:
+      # free text, and it just mirrors fan.orcon_fan
+      - sensor.orcon_fan_info
+    entity_globs:
+      # unit config params — they change ~never; keeping them out of the
+      # state history saves rows. Long-term statistics still accrue.
+      - sensor.orcon_param_*

@@ -1,0 +1,189 @@
+# Orcon HRC — Lovelace dashboard view
+# ===================================================================
+# Core cards only, no HACS/custom-card dependency. (CLAUDE.md "Still to
+# do" #2.)
+#
+# Entity IDs below are the ACTUAL ones from Vincent's HA (Developer
+# Tools -> States dump, 2026-08-27). HA auto-generates them from the
+# device name, ignoring the discovery `object_id`, so they're specific
+# to this install. Note the split prefix:
+#   * older entities            -> sensor.orcon_hrc_*
+#   * fan / activity / mode      -> *.woonkamer_orcon_hrc_*  (device was
+#     renamed "Woonkamer Orcon HRC" after the first entities existed)
+# If you rename the device or entities, update the ids here — the fresh
+# list is always in Developer Tools -> States, filter "orcon".
+#
+# The hero card is a `tile` on the `fan.` entity (toggle + speed
+# dropdown). Its more-info popup also shows temp / humidity / CO2 /
+# bypass / airflow (json_attributes_topic on the fan entity).
+#
+# Use it one of two ways:
+#   - YAML-mode dashboards: drop this file's `views:` entry into your
+#     dashboard's `views:` list.
+#   - UI-mode: open the dashboard -> pencil (edit) -> three-dots ->
+#     "Raw configuration editor", replace everything with this file.
+# ===================================================================
+
+title: Orcon HRC
+views:
+  - title: Ventilation
+    path: orcon
+    icon: mdi:hvac
+    cards:
+      - type: tile
+        entity: fan.woonkamer_orcon_hrc_ventilation
+        name: Ventilation
+        features:
+          - type: fan-preset-modes
+            style: dropdown
+        # `fan-preset-modes` needs HA 2024.7+. On older HA drop the
+        # `features:` block — the tile still does on/off, and the
+        # more-info popup has the speed + all the sensor attributes.
+
+      # Live "what is the unit doing" strip.
+      - type: glance
+        columns: 3
+        entities:
+          - entity: sensor.orcon_hrc_bypass_position
+            name: Bypass
+          - entity: sensor.orcon_hrc_supply_fan
+            name: Supply fan
+          - entity: sensor.orcon_hrc_exhaust_fan
+            name: Exhaust fan
+
+      - type: entities
+        title: Controls
+        state_color: true
+        entities:
+          - entity: select.orcon_hrc_bypass
+            name: Bypass
+          # Comfort temperature (2411 param 75) — writable `number`. Note:
+          # 19/20/21 had no effect on the auto-bypass, so it is NOT the
+          # bypass trigger on this unit; kept here as a live, adjustable
+          # parameter. Id is HA-generated from the device name — verify in
+          # Developer Tools -> States (filter "comfort") if it ever breaks.
+          - entity: number.woonkamer_orcon_hrc_comfort_temperature_param_75
+            name: Comfort temperature
+          - entity: number.orcon_hrc_boost_duration
+            name: Boost duration
+          - entity: button.orcon_hrc_start_boost
+            name: Start boost
+          - type: divider
+          - entity: sensor.orcon_hrc_filter_days_remaining
+            name: Filter days remaining
+          - entity: binary_sensor.orcon_hrc_filter_dirty
+            name: Filter dirty
+          - entity: binary_sensor.orcon_hrc_fault
+            name: Fault
+          - entity: button.orcon_hrc_reset_filter_counter
+            name: Reset filter counter
+
+      - type: glance
+        title: Temperatures
+        columns: 4
+        entities:
+          - entity: sensor.orcon_hrc_indoor_temperature
+            name: Indoor
+          - entity: sensor.orcon_hrc_outdoor_temperature
+            name: Outdoor
+          - entity: sensor.orcon_hrc_supply_temperature
+            name: Supply
+          - entity: sensor.orcon_hrc_exhaust_temperature
+            name: Exhaust
+
+      - type: gauge
+        entity: sensor.orcon_hrc_co2
+        name: CO₂ (from remote)
+        min: 400
+        max: 1400
+        needle: true
+        severity:
+          green: 400
+          yellow: 800
+          red: 1000
+
+      - type: history-graph
+        title: Airflow & fan speed (24 h)
+        hours_to_show: 24
+        entities:
+          - sensor.orcon_hrc_supply_airflow
+          - sensor.orcon_hrc_exhaust_airflow
+          - sensor.orcon_hrc_supply_fan
+          - sensor.orcon_hrc_exhaust_fan
+
+      - type: history-graph
+        title: Temperatures & humidity (48 h)
+        hours_to_show: 48
+        entities:
+          - sensor.orcon_hrc_indoor_temperature
+          - sensor.orcon_hrc_outdoor_temperature
+          - sensor.orcon_hrc_supply_temperature
+          - sensor.orcon_hrc_exhaust_temperature
+          - sensor.orcon_hrc_indoor_humidity
+          - sensor.orcon_hrc_outdoor_humidity
+
+      # Long-term statistics — survives the Recorder purge, so this keeps
+      # showing history from well before `purge_keep_days`. Needs the
+      # `state_class: measurement` the bridge sets on every metric.
+      # Blank until HA has compiled ~1 h of statistics.
+      - type: statistics-graph
+        title: CO₂ — long term
+        chart_type: line
+        period: hour
+        stat_types:
+          - mean
+          - min
+          - max
+        entities:
+          - sensor.orcon_hrc_co2
+
+      - type: statistics-graph
+        title: Airflow — long term
+        chart_type: line
+        period: hour
+        stat_types:
+          - mean
+        entities:
+          - sensor.orcon_hrc_supply_airflow
+          - sensor.orcon_hrc_exhaust_airflow
+
+      # What the bridge (and the physical remote) did.
+      - type: logbook
+        title: Activity
+        hours_to_show: 168
+        entities:
+          - event.woonkamer_orcon_hrc_activity
+          - fan.woonkamer_orcon_hrc_ventilation
+          - select.orcon_hrc_bypass
+
+      - type: entities
+        title: Diagnostics
+        entities:
+          - entity: sensor.woonkamer_orcon_hrc_ventilation_mode
+            name: Reported mode
+          - entity: sensor.orcon_hrc_fan_status
+            name: Fan status text
+          - entity: sensor.orcon_hrc_boost_remaining
+            name: Boost remaining
+
+      # Unit configuration parameters — read-only `sensor`s, except comfort
+      # temperature (param 75) which is a writable `number` shown in Controls
+      # above. Promoting the rest is future work (CLAUDE.md #5).
+      - type: entities
+        title: Unit parameters
+        show_header_toggle: false
+        entities:
+          - sensor.orcon_hrc_param_31_filter_change_interval
+          - sensor.orcon_hrc_param_3d_away_supply_fan_rate
+          - sensor.orcon_hrc_param_3e_away_exhaust_fan_rate
+          - sensor.orcon_hrc_param_3f_low_supply_fan_rate
+          - sensor.orcon_hrc_param_40_low_exhaust_fan_rate
+          - sensor.orcon_hrc_param_41_medium_supply_fan_rate
+          - sensor.orcon_hrc_param_42_medium_exhaust_fan_rate
+          - sensor.orcon_hrc_param_43_high_supply_fan_rate
+          - sensor.orcon_hrc_param_44_high_exhaust_fan_rate
+          - sensor.orcon_hrc_param_4b_bypass_valve_0_auto_1_open_2_closed
+          - sensor.orcon_hrc_param_4e_moisture_scenario_0_medium_1_high
+          - sensor.orcon_hrc_param_52_sensor_sensitivity
+          - sensor.orcon_hrc_param_54_moisture_sensor_overrun
+          - sensor.orcon_hrc_param_95_boost_fan_rate

@@ -1,0 +1,34 @@
+# systemd unit for the full Orcon <-> MQTT/Home Assistant bridge.
+#
+# Install (on the Pi):
+#   sudo cp /home/vincentbee/orcon-bridge/deploy/orcon-bridge.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now orcon-bridge
+#
+# Adjust User= / the two paths below if your Pi user or checkout location
+# differ from /home/vincentbee/orcon-bridge.
+#
+# Logs:   journalctl -u orcon-bridge -f
+#         (the bridge also writes its own rolling file, LOG_FILE in .env)
+
+[Unit]
+Description=Orcon Bridge (RAMSES-II <-> MQTT / Home Assistant) for the Orcon HRC unit
+Documentation=https://github.com/VincentBeee/orcon-bridge
+After=network-online.target
+Wants=network-online.target
+# If the broker is down for a while, don't spin restarting forever.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=vincentbee
+WorkingDirectory=/home/vincentbee/orcon-bridge
+# .env is read from WorkingDirectory by python-dotenv (load_config()).
+ExecStart=/home/vincentbee/orcon-bridge/.venv/bin/python src/main.py
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
