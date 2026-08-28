@@ -22,9 +22,10 @@ wired to those real ids.
 |---|---|---|
 | Ventilation | `fan.woonkamer_orcon_hrc_ventilation` | on/off + preset speeds `away/low/medium/high`. Its `json_attributes_topic` also feeds the more-info popup the live readings — indoor/outdoor temp + humidity, CO₂, bypass mode + position, supply/exhaust airflow + fan %, boost remaining, filter days — so the popup is useful with no dashboard. |
 | Bypass | `select.orcon_hrc_bypass` | `auto/open/closed`; authoritative state from unit param `4B`. |
-| Boost duration / Start boost | `number.orcon_hrc_boost_duration`, `button.orcon_hrc_start_boost` | timed 22F3 boost @ high. |
+| Boost duration / Start boost | `number.orcon_hrc_boost_duration`, `button.orcon_hrc_start_boost` | timed 22F3 boost @ high (speed 3 — the target-byte off-by-one that made it only reach medium is fixed). |
 | Reset filter counter | `button.orcon_hrc_reset_filter_counter` | config category. Frame is built but **not yet live-verified** — see CLAUDE.md. |
-| Activity | `event.woonkamer_orcon_hrc_activity` | mode/bypass/boost/filter events; shows in the logbook. |
+| Restart bridge | `button.orcon_hrc_restart` | diagnostic. Re-execs the bridge process (systemd not involved) — kick a wedged bridge from the UI instead of SSH. |
+| Activity | `event.woonkamer_orcon_hrc_activity` | Per command: `command_sent` then `command_confirmed` (with the unit's own read-back — e.g. "speed 3, high") or `command_unconfirmed` ("NO confirmation … after 20 s"). Plus passive `mode_changed` / `bypass_changed` and `bridge_restart`. Shows in the logbook. |
 | Climate metrics | `sensor.orcon_hrc_indoor_temperature`, `…_supply_airflow`, `…_co2`, `…_filter_days_remaining`, … | all carry `state_class: measurement` → long-term statistics. |
 | CO₂ / Filter days | `sensor.orcon_hrc_co2`, `sensor.orcon_hrc_filter_days_remaining` | sparse sources (CO₂ = remote's occasional `1298`; filter days = 15 min poll). Published **retained** with `expire_after` (CO₂ 3 h, filter 1 h) — a restart shows the last value, not `unknown`; goes `unavailable` if the source stays silent past the window. |
 | Diagnostics | `sensor.woonkamer_orcon_hrc_ventilation_mode`, `sensor.orcon_hrc_fan_status`, `binary_sensor.orcon_hrc_filter_dirty`, `…_fault` | diagnostic category. |

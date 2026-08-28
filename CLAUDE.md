@@ -96,10 +96,16 @@ from forced.
 
 ### Boost / timed override — code 22F3, verb I
 `00 <unit> <count> <target> 04 04 04` — `unit` 0x12 = minutes / 0x52 =
-hours; `target` in the ORCON scheme (0=away 1=low 2=medium 3=high). The
-15RF Stand 1/2/3 buttons send *these* (60 min/low, 13 h/medium, 60 min/high),
-not 22F1. `commands.build_boost(minutes, target)` builds them; only the
-60 min / 13 h durations are live-verified so far.
+hours; `target` uses the **same 0..4 index as 22F1** (0=off 1=away 2=low
+3=medium **4=high**), NOT a 0..3 scheme. **LIVE-CONFIRMED 2026-08-28** via
+`31DA fan_info` read-back: target 2 → "speed 1" (19 %), 3 → "speed 2"
+(40 %), 4 → "speed 3, high" (100/85 %). The old 0..3 mapping made
+`build_boost(..., "high")` send index 3, so a "high" boost only reached
+medium — that's why Vincent's boost "did nothing". Fixed in
+`commands._BOOST_TARGETS`. The 15RF Stand 1/2/3 buttons send 22F3 (not
+22F1); only the 60 min / 13 h *durations* are remote-capture-verified.
+`RQ 31DA 00` → the fan replies `RP 31DA` immediately (`commands.REQUEST_STATUS`)
+— used to confirm a boost/mode command actually landed.
 
 ### Filter counter — code 10D0
 `RQ 0000` → `RP 00 <rem_days> <life_days> <rem_pct> 0000`; `W 00FF` = reset
@@ -148,15 +154,16 @@ src/
   parser.py        # split_frame() (RSSI/seq-aware) + decode_frame()
                    #   (ramses_rf PAYLOAD_REGISTRY) + CODE_NAMES + parse_frame()
   commands.py      # confirmed 22F1/22F7 templates, build_boost() (22F3),
-                   #   FILTER_RESET (10D0), PARAMS schema + build_param_read()
-                   #   + build_param_write() (W 2411, ported from ramses_rf)
-  activity.py      # ActivityLog: mode/bypass/boost/filter events -> python
-                   #   logger + MQTT JSON topic (-> HA `event` entity)
+                   #   FILTER_RESET (10D0), REQUEST_STATUS (RQ 31DA), PARAMS
+                   #   schema + build_param_read()/build_param_write() (W 2411)
+  activity.py      # ActivityLog: command_sent/confirmed/unconfirmed +
+                   #   mode/bypass_changed + bridge_restart -> python logger
+                   #   + MQTT JSON topic (-> HA `event` entity)
   discovery.py     # HA MQTT Discovery: `fan` (+ json_attributes_topic) +
                    #   `select` + `event` + ~34 sensors + comfort-temp
-                   #   `number` (param 75, _WRITABLE_PARAMS), HA command ->
-                   #   frame, decoded frame -> state topic (unit scaling,
-                   #   state_class on every metric)
+                   #   `number` (param 75) + `Restart bridge` button, HA
+                   #   command -> frame + RQ read-back -> command_confirmed
+                   #   /_unconfirmed activity, decoded frame -> state topic
   main.py          # entrypoint + modes (see below) + rolling logfile
 homeassistant/     # HA-side bits the bridge can't auto-create:
   lovelace-orcon.yaml  # full dashboard view (core cards, no HACS)
@@ -186,25 +193,29 @@ Confirmed working live:
   confirmed on param `75` (comfort temp 20→21 °C). Other params share the
   encoder but their datatype branch is unverified — see "Still to do" #5.
 
-Built, not yet live-confirmed:
-- **Full HA bridge** (`python src/main.py`): publishes ~38 MQTT-Discovery
+Live-confirmed on the Pi (2026-08-28):
+- **Full HA bridge** (`python src/main.py`): publishes ~40 MQTT-Discovery
   entities — `fan` ventilation (on/off + preset speeds, replaced the mode
   `select`), `select` bypass, boost `number` + start `button`, filter-reset
-  `button`, `event` activity log, 13 `31DA` sensors, CO2, filter days,
-  ventilation-mode + filter-dirty/fault diagnostics, 14 read-only parameter
-  sensors + comfort-temp as a writable `number` (param 75, live-confirmed)
-  — maps HA commands to frames, polls params every 15 min, sets
+  `button`, **`Restart bridge` button**, `event` activity log, 13 `31DA`
+  sensors, CO2, filter days, ventilation-mode + filter-dirty/fault
+  diagnostics, 14 read-only parameter sensors + comfort-temp as a writable
+  `number` (param 75) — maps HA commands to frames, RQs a read-back after
+  each and logs confirmed/unconfirmed, polls params every 15 min, sets
   an LWT availability topic. Every numeric sensor ships
   `state_class: measurement` for HA long-term statistics. The `fan` entity
   also carries a `json_attributes_topic`
   (temps/humidity/CO2/bypass/airflow/filter) so its more-info popup is
   useful on its own (Vincent's chosen shape — a `climate` mirror for the
   round thermostat card was tried and dropped). Writes a rolling logfile
-  (`LOG_FILE`).
-- **Activity log** (`activity.py`): mode changes (incl. from the physical
-  remote), bypass moves, boosts and filter resets are logged to the python
-  logger *and* published as JSON to `orconbridge/<slug>/event`, which the
-  `event.orcon_activity` entity surfaces in the HA logbook.
+  (`LOG_FILE`).  *Post-restart the `fan/attributes` blob is briefly sparse
+  until the next 31DA — `_attrs` starts empty; not worth fixing.*
+- **Activity log** (`activity.py`): `command_sent` → `command_confirmed`
+  /`command_unconfirmed` for every bridge command (see #8), plus passive
+  `mode_changed` / `bypass_changed` (incl. from the physical remote) and
+  `bridge_restart` — logged to the python logger *and* published as JSON to
+  `orconbridge/<slug>/event`, which the `event` entity surfaces in the HA
+  logbook.
 
 The full bridge has been run against Vincent's HA — item 1 below confirmed
 (entities appear, populate, config changes take).
@@ -288,8 +299,10 @@ There are also stale `script.orcon_*` entities from the old ramses_cc setup
      with `--set-param`, then add each to `discovery._WRITABLE_PARAMS`.
    - Hold the fan-rate params (`3D`–`44`, `95`) and filter interval (`31`)
      until their datatype branch is verified. Read-back confirm every write.
-6. **Boost durations.** Only 60 min / 13 h are live-verified; confirm an
-   arbitrary `--boost 30` actually takes before trusting it in HA.
+6. **Boost durations.** ✅ target-index bug fixed (see 22F3 section — "high"
+   was reaching medium). `--boost 5` at each target live-confirmed 2026-08-28
+   via `31DA fan_info`. Arbitrary *durations* other than 5/60 min / 13 h still
+   not individually checked, but the encoding is the same; low risk.
 7. **Deploy to the Pi.** ✅ DONE — running on the Pi as a systemd service
    (`orcon-bridge.service`), `enabled` (starts on boot), verified live
    2026-08-28.
@@ -316,13 +329,32 @@ There are also stale `script.orcon_*` entities from the old ramses_cc setup
      `main.py` `_require_payloads()` makes every mode abort loudly
      (CRITICAL, exit 1) instead of running blind.
    - Live-verified after the fix: service `active`, MQTT connected,
-     31DA/1298/2411 frames decoding, ~39 discovery configs + live state
+     31DA/1298/2411 frames decoding, ~40 discovery configs + live state
      published, HA "Start boost" button → 22F3 to the fan works
      end-to-end.
-8. **Activity log: split "sent" from "confirmed".** Vincent wants the
-   activity log to say explicitly *"signal sent"* on one line and a
-   *separate* line for the machine's confirmation (i.e. the fan's 31DA/param
-   read-back), not collapse both into one "Boost started" entry.
+   - **HA restart button** (`button.<device>_restart`, `diagnostic`):
+     publishes to `orconbridge/<slug>/restart`; `main._restart_process()`
+     re-execs the process in place (`os.execv`, same PID — systemd not
+     involved, `NRestarts` stays 0). Verified live 2026-08-28: press →
+     ~1.7 s → fresh "Full bridge running". So Vincent never needs SSH to
+     kick a wedged bridge. (Won't help if the process is fully dead — that
+     still needs SSH, but a crash-loop → `failed` is a real fault anyway.)
+8. **Activity log: split "sent" from "confirmed".** ✅ DONE, verified live
+   2026-08-28. Every command the bridge issues logs `command_sent` (→ "signal
+   sent to unit"), then fires an RQ read-back and logs `command_confirmed`
+   (✓, with the unit's own words — e.g. "speed 3, high" / "…, 29 min
+   remaining") or `command_unconfirmed` (⚠ "NO confirmation from unit after
+   20 s"). Confirm probes: mode/boost → `RQ 31DA`; bypass → `RQ 2411 4B`;
+   param write → `RQ 2411 <pid>`; filter reset → `RQ 10D0`. `EVENT_TYPES`
+   reworked (`command_sent`/`command_confirmed`/`command_unconfirmed`,
+   `mode_changed`, `bypass_changed`, `bridge_restart` — dropped `mode_set`
+   /`bypass_set`/`boost_start`/`filter_reset`); update any HA automation that
+   keyed on the old names. CLI `--send`/`--boost` also RQ afterwards and
+   print what the unit reports.
+   - **Note on the "confirmed" line during an active boost:** it shows the
+     fan's real `fan_info`, so `Ventilation → low` while a boost is running
+     confirms as *"speed 3 temporary override"* — correct, not a bug (the
+     22F1 doesn't cancel a live 22F3 override).
 
 ## Style / conventions
 

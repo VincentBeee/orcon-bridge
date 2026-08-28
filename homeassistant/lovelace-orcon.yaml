@@ -165,6 +165,13 @@ views:
             name: Fan status text
           - entity: sensor.orcon_hrc_boost_remaining
             name: Boost remaining
+          - type: divider
+          # Re-execs the bridge process (no SSH needed). Entity id is
+          # HA-generated from the device name — added after the "Woonkamer"
+          # rename, so it takes the woonkamer_ prefix. Verify in Developer
+          # Tools -> States (filter "restart") if it doesn't resolve.
+          - entity: button.woonkamer_orcon_hrc_restart
+            name: Restart bridge
 
       # Unit configuration parameters — read-only `sensor`s, except comfort
       # temperature (param 75) which is a writable `number` shown in Controls

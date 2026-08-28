@@ -38,8 +38,11 @@ The full bridge publishes, via HA MQTT Discovery: a `fan` entity for
 ventilation (on/off + preset speeds `away/low/medium/high`; its more-info
 popup also carries the live readings via `json_attributes_topic`), a
 `select` for bypass, a boost duration `number` + start `button`, a filter
-reset `button`, an `event` entity that logs what the bridge/unit did (mode,
-bypass, boost, filter changes — visible in the HA logbook), sensors for all
+reset `button`, a **`Restart bridge` `button`** (re-execs the process — kick
+a wedged bridge from the UI, no SSH), an `event` entity that logs each
+command as `command_sent` → `command_confirmed` (with the unit's own
+read-back) or `command_unconfirmed` if the fan stays silent, plus passive
+mode/bypass changes — visible in the HA logbook, sensors for all
 31DA fields (temps, humidity, airflow, fan %, bypass position, boost
 countdown) plus CO2 and filter days, 14 unit parameters as read-only
 diagnostic sensors, and the **comfort temperature (param 75) as a writable
