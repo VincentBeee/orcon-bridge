@@ -42,9 +42,10 @@ reset `button`, a **`Restart bridge` `button`** (re-execs the process — kick
 a wedged bridge from the UI, no SSH), an `event` entity that logs each
 command as `command_sent` → `command_confirmed` (with the unit's own
 read-back) or `command_unconfirmed` if the fan stays silent, plus passive
-mode/bypass changes — visible in the HA logbook, sensors for all
-31DA fields (temps, humidity, airflow, fan %, bypass position, boost
-countdown) plus CO2 and filter days, 14 unit parameters as read-only
+mode/bypass changes — visible in the HA logbook, a **`Boost active`
+binary_sensor + `Boost ends` timestamp** (HA shows a live countdown),
+sensors for all 31DA fields (temps, humidity, airflow, fan %, bypass
+position, boost countdown) plus CO2 and filter days, 14 unit parameters as read-only
 diagnostic sensors, and the **comfort temperature (param 75) as a writable
 `number`** entity. Every numeric sensor carries `state_class` so HA keeps
 long-term statistics.

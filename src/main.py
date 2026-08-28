@@ -47,6 +47,10 @@ def load_config() -> dict:
         "fan_id": os.environ.get("FAN_ID", "32:153651"),
         "remote_id": os.environ.get("REMOTE_ID", "37:014452"),
         "ha_discovery_prefix": os.environ.get("HA_DISCOVERY_PREFIX", "homeassistant"),
+        # RQ 31DA this often to keep the live 31DA sensors (temps, airflow,
+        # fan %, bypass position, boost countdown) fresh — the fan broadcasts
+        # them only sparsely on its own. 0 disables (rely on broadcasts).
+        "status_poll_seconds": int(os.environ.get("STATUS_POLL_SECONDS", "60")),
         "log_file": os.environ.get("LOG_FILE", "orcon-bridge.log"),
         "log_max_bytes": int(os.environ.get("LOG_MAX_BYTES", str(1_000_000))),
         "log_backups": int(os.environ.get("LOG_BACKUPS", "5")),
@@ -102,7 +106,8 @@ def _probe_and_report(cfg: dict, bridge, label: str, wait: float = 4.0) -> None:
         return
     detail = d["fan_info"]
     if d.get("remaining_mins"):
-        detail += f", {d['remaining_mins']} min remaining"
+        ends = time.strftime("%H:%M", time.localtime(time.time() + d["remaining_mins"] * 60))
+        detail += f", {d['remaining_mins']} min remaining (until ~{ends})"
     if d.get("bypass_position") is not None:
         detail += f", bypass {round(d['bypass_position'] * 100)}%"
     logger.info("Unit confirms: %s", detail)
@@ -384,13 +389,25 @@ def run_full_bridge(cfg: dict) -> None:
                 time.sleep(1.0)
             time.sleep(900)
 
+    def status_poll_loop() -> None:
+        # Keep the 31DA-derived sensors (incl. the boost countdown) fresh —
+        # the fan's own 31DA broadcasts are too sparse to rely on.
+        interval = cfg["status_poll_seconds"]
+        if interval <= 0:
+            return
+        while True:
+            time.sleep(interval)
+            bridge.send_frame(REQUEST_STATUS.build(cfg["remote_id"], cfg["fan_id"]))
+
     bridge.on_rx_frame(on_frame)
     bridge.connect()
     bridge.loop_start()
     time.sleep(1)
     discovery.setup_all()
     discovery.publish_online()
+    bridge.send_frame(REQUEST_STATUS.build(cfg["remote_id"], cfg["fan_id"]))  # prime the sensors now
     threading.Thread(target=poll_loop, daemon=True).start()
+    threading.Thread(target=status_poll_loop, daemon=True).start()
     logger.info("Full bridge running: publishing state to HA via MQTT discovery.")
     try:
         while True:

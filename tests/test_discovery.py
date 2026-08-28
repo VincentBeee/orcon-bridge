@@ -254,6 +254,40 @@ def test_boost_minutes_then_start():
     assert ev["command"] == "Boost 45 min @ high"
 
 
+def test_boost_active_and_end_time_from_remaining_mins():
+    import datetime as _dt
+    b, d = make()
+    b.published.clear()
+    d.on_decoded("31DA", FAN_ID, {"remaining_mins": 30, "indoor_temp": 22.0})
+    s = state(b)
+    assert s["orconbridge/32_153651/boost_active"] == "ON"
+    ends = _dt.datetime.fromisoformat(s["orconbridge/32_153651/boost_ends_at"])
+    secs = (ends - _dt.datetime.now(_dt.timezone.utc)).total_seconds()
+    assert 30 * 60 - 90 < secs <= 30 * 60 + 5
+    # both retained so a restart mid-boost still shows the countdown
+    assert {r for t, _p, r in b.published
+            if t.endswith(("/boost_active", "/boost_ends_at"))} == {True}
+
+
+def test_boost_clears_when_no_remaining_mins():
+    b, d = make()
+    d.on_decoded("31DA", FAN_ID, {"remaining_mins": 30})   # boost on
+    b.published.clear()
+    d.on_decoded("31DA", FAN_ID, {"remaining_mins": None, "indoor_temp": 21.0})
+    s = state(b)
+    assert s["orconbridge/32_153651/boost_active"] == "OFF"
+    assert s["orconbridge/32_153651/boost_ends_at"] == ""   # retained value cleared
+
+
+def test_boost_visibility_configs():
+    b, _ = make()
+    ba = config_for(b, "/binary_sensor/orcon_32_153651/boost_active/config")
+    assert ba["device_class"] == "running"
+    be = config_for(b, "/sensor/orcon_32_153651/boost_ends_at/config")
+    assert be["device_class"] == "timestamp"
+    assert be["expire_after"] == 300
+
+
 def test_31da_decode_scales_and_publishes_state():
     b, d = make()
     b.published.clear()

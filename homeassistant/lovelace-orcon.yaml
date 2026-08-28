@@ -68,6 +68,14 @@ views:
             name: Boost duration
           - entity: button.orcon_hrc_start_boost
             name: Start boost
+          # Boost status + live countdown. New entities (post-rename) so they
+          # take the woonkamer_ prefix — verify in Developer Tools -> States
+          # (filter "boost") if they don't resolve. `Boost ends` is a
+          # timestamp: HA shows "in 24 minutes" and counts down on its own.
+          - entity: binary_sensor.woonkamer_orcon_hrc_boost_active
+            name: Boost active
+          - entity: sensor.woonkamer_orcon_hrc_boost_ends
+            name: Boost ends
           - type: divider
           - entity: sensor.orcon_hrc_filter_days_remaining
             name: Filter days remaining

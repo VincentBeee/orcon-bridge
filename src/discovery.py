@@ -32,6 +32,7 @@ See https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery
 import json
 import logging
 import threading
+from datetime import datetime, timedelta, timezone
 
 from activity import EVENT_TYPES, ActivityLog
 from commands import (
@@ -115,8 +116,10 @@ _ENTITY_OBJECTS = [
     ("sensor", "co2"),
     ("sensor", "filter_days"),
     ("sensor", "mode"),
+    ("sensor", "boost_ends_at"),
     ("binary_sensor", "filter_dirty"),
     ("binary_sensor", "fault"),
+    ("binary_sensor", "boost_active"),
     *[("sensor", key) for key in _SENSORS_31DA],
     *[("number" if pid in _WRITABLE_PARAMS else "sensor", f"param_{pid}")
       for pid in PARAMS],
@@ -302,6 +305,26 @@ class HaDiscoveryPublisher:
             "state_topic": f"{self.base}/mode",
             "entity_category": "diagnostic",
             "icon": "mdi:fan",
+        })
+        # Timed-boost visibility. `Boost active` is the at-a-glance yes/no;
+        # `Boost ends` is a `timestamp` sensor, which HA renders as a live
+        # "in 24 minutes" countdown with no further updates needed. Both are
+        # refreshed by the STATUS_POLL_SECONDS RQ 31DA loop; expire_after
+        # ends the countdown if the fan goes silent (or the boost is over).
+        self._cfg("binary_sensor", "boost_active", {
+            "name": "Boost active",
+            "state_topic": f"{self.base}/boost_active",
+            "payload_on": "ON", "payload_off": "OFF",
+            "device_class": "running",
+            "expire_after": 300,
+            "icon": "mdi:fan-plus",
+        })
+        self._cfg("sensor", "boost_ends_at", {
+            "name": "Boost ends",
+            "state_topic": f"{self.base}/boost_ends_at",
+            "device_class": "timestamp",
+            "expire_after": 300,
+            "icon": "mdi:timer-sand",
         })
         self._cfg("binary_sensor", "filter_dirty", {
             "name": "Filter dirty",
@@ -592,6 +615,23 @@ class HaDiscoveryPublisher:
             self._bridge.publish(f"{self.base}/fan/attributes",
                                  json.dumps(self._attrs), retain=True)
 
+    def _update_boost(self, remaining_mins) -> None:
+        """From a 31DA's `remaining_mins`: drive the `Boost active` binary
+        sensor and the `Boost ends` timestamp (now + remaining), so the HA
+        UI shows a live countdown. Both retained; on boost end the timestamp
+        is cleared and its expire_after finishes it off."""
+        active = isinstance(remaining_mins, (int, float)) and remaining_mins > 0
+        self.publish_state("boost_active", "ON" if active else "OFF", retain=True)
+        self._attrs["boost_active"] = active
+        if active:
+            ends = datetime.now(timezone.utc) + timedelta(minutes=float(remaining_mins))
+            iso = ends.isoformat(timespec="seconds")
+            self.publish_state("boost_ends_at", iso, retain=True)
+            self._attrs["boost_ends_at"] = iso
+        else:
+            self._bridge.publish(f"{self.base}/boost_ends_at", "", retain=True)
+            self._attrs.pop("boost_ends_at", None)
+
     def on_decoded(self, code: str, src: str, decoded: dict) -> None:
         """Route one decoded frame's fields to state topics."""
         self._note_confirmation(code, decoded)
@@ -616,6 +656,7 @@ class HaDiscoveryPublisher:
                     val = round(val * scale, 1)
                 self.publish_state(key, val)
                 self._attrs[_ATTR_KEYS_31DA[key]] = val
+            self._update_boost(decoded.get("remaining_mins"))
             self._publish_attrs()
             # NB: the bypass *mode* select is driven by param 4B (auto/open/
             # closed) — position alone can't tell "auto" from "forced".

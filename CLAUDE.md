@@ -164,7 +164,8 @@ src/
                    #   `number` (param 75) + `Restart bridge` button, HA
                    #   command -> frame + RQ read-back -> command_confirmed
                    #   /_unconfirmed activity, decoded frame -> state topic
-  main.py          # entrypoint + modes (see below) + rolling logfile
+  main.py          # entrypoint + modes (see below) + rolling logfile +
+                   #   15-min 2411 param poll + STATUS_POLL_SECONDS 31DA poll
 homeassistant/     # HA-side bits the bridge can't auto-create:
   lovelace-orcon.yaml  # full dashboard view (core cards, no HACS)
   recorder.yaml        # history-retention policy (30 d + long-term stats)
@@ -329,7 +330,7 @@ There are also stale `script.orcon_*` entities from the old ramses_cc setup
      `main.py` `_require_payloads()` makes every mode abort loudly
      (CRITICAL, exit 1) instead of running blind.
    - Live-verified after the fix: service `active`, MQTT connected,
-     31DA/1298/2411 frames decoding, ~40 discovery configs + live state
+     31DA/1298/2411 frames decoding, ~42 discovery configs + live state
      published, HA "Start boost" button → 22F3 to the fan works
      end-to-end.
    - **HA restart button** (`button.<device>_restart`, `diagnostic`):
@@ -355,6 +356,16 @@ There are also stale `script.orcon_*` entities from the old ramses_cc setup
      fan's real `fan_info`, so `Ventilation → low` while a boost is running
      confirms as *"speed 3 temporary override"* — correct, not a bug (the
      22F1 doesn't cancel a live 22F3 override).
+9. **Boost visible in status with a countdown.** ✅ DONE 2026-08-28.
+   `binary_sensor` **`boost_active`** (`device_class: running`, at-a-glance
+   yes/no) + `sensor` **`boost_ends_at`** (`device_class: timestamp` = HA
+   renders a live "in 24 min" countdown, no updates needed). `discovery.
+   _update_boost(remaining_mins)` drives both from every 31DA; both retained,
+   `expire_after: 300` + an empty-payload clear on boost end. Kept fresh by a
+   new **`STATUS_POLL_SECONDS`** loop (default 60 s) in `main.run_full_bridge`
+   that RQs 31DA on a timer — also un-stales the other 31DA sensors (temps,
+   airflow, fan %, bypass pos), which the fan otherwise broadcasts only
+   sparsely. `--send`/`--boost` CLI now print "until ~HH:MM" too.
 
 ## Style / conventions
 
