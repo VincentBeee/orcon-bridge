@@ -290,9 +290,20 @@ There are also stale `script.orcon_*` entities from the old ramses_cc setup
      until their datatype branch is verified. Read-back confirm every write.
 6. **Boost durations.** Only 60 min / 13 h are live-verified; confirm an
    arbitrary `--boost 30` actually takes before trusting it in HA.
-7. **Deploy to the Pi.** Repo is not `git init`'d yet. Once stable:
-   `git push`, `git pull` on the Pi under `/home/vincentbee/orcon-bridge`,
-   run as a `systemd` service (not a container yet). Needs `.env` on the Pi.
+7. **Deploy to the Pi.** 🔶 IN PROGRESS — Mac side done.
+   - Repo is `git init`'d (branch `main`) and pushed to
+     `https://github.com/VincentBeee/orcon-bridge`.
+   - `deploy/orcon-bridge.service` (systemd unit, runs
+     `.venv/bin/python src/main.py`, `WorkingDirectory` = checkout so
+     `load_dotenv()` finds `.env`) + `deploy/README.md` (clone → venv →
+     `pip install -r requirements.txt` → `cp .env.example .env` →
+     `--read-only` smoke test → install unit → `enable --now`).
+   - **Left for Vincent, on the Pi** (`/home/vincentbee/orcon-bridge`,
+     user `vincentbee` — adjust the unit if that's wrong): run the
+     `deploy/README.md` steps. Not a container. `.env` lives only on the
+     Pi (git-ignored).
+   - Commits for this repo carry **no `Co-Authored-By: Claude` trailer**
+     (Vincent's rule).
 
 
 ## Style / conventions
