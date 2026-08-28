@@ -223,12 +223,14 @@ The full bridge has been run against Vincent's HA — item 1 below confirmed
 
 **HA entity-id gotcha (don't be surprised again):** Vincent's HA *ignores*
 the discovery `object_id` and auto-generates entity ids from the device
-name. So the ids are `sensor.orcon_hrc_<name>` etc., and the entities added
-after the device was renamed in the UI ("Woonkamer Orcon HRC") came out as
-`fan.woonkamer_orcon_hrc_ventilation`,
-`event.woonkamer_orcon_hrc_activity`,
-`sensor.woonkamer_orcon_hrc_ventilation_mode`. `lovelace-orcon.yaml` uses
-these real ids (captured from Developer Tools → States, 2026-08-27). If the
+name **+ the entity's friendly `name`** (so `name: "Restart bridge"` →
+`button.woonkamer_orcon_hrc_restart_bridge`, NOT `…_restart`). Entities
+that existed before the device was renamed in the UI ("Woonkamer Orcon
+HRC") are `*.orcon_hrc_<name>`; everything added after is
+`*.woonkamer_orcon_hrc_<name>` (e.g. `fan.woonkamer_orcon_hrc_ventilation`,
+`event.woonkamer_orcon_hrc_activity`, `binary_sensor.woonkamer_orcon_hrc_boost_active`,
+`sensor.woonkamer_orcon_hrc_airflow_imbalance`). `lovelace-orcon.yaml` uses
+these real ids (Developer Tools → States, filter "orcon"). If the
 device/entities are renamed again, re-dump that list and update the yaml.
 There are also stale `script.orcon_*` entities from the old ramses_cc setup
 — unused now, safe to delete. A short-lived
@@ -366,6 +368,17 @@ There are also stale `script.orcon_*` entities from the old ramses_cc setup
    that RQs 31DA on a timer — also un-stales the other 31DA sensors (temps,
    airflow, fan %, bypass pos), which the fan otherwise broadcasts only
    sparsely. `--send`/`--boost` CLI now print "until ~HH:MM" too.
+10. **Airflow amount + imbalance on the dashboard.** ✅ DONE 2026-08-28.
+   The fan reports real m³/h in 31DA (`supply_flow` / `exhaust_flow` — e.g.
+   boost = 139 supply / 118 exhaust). New `sensor` **`airflow_imbalance`**
+   (supply − exhaust, signed m³/h) + `binary_sensor`
+   **`airflow_imbalance_alert`** (`problem`, diagnostic). This unit runs a
+   *deliberate* per-mode supply/exhaust offset (params 3D–44 differ), so the
+   alert only trips on a GROSS mismatch — `discovery._IMBALANCE_FLAG_ABS`
+   (45 m³/h) / `_FRAC` (35 % of mean) / `_MIN_FLOW` (30) — a failed fan or
+   blocked duct, not the normal ~15–20 % offset. Dashboard: new "Airflow"
+   glance (supply / exhaust / imbalance) + imbalance on the airflow history
+   graph + the alert in Diagnostics.
 
 ## Style / conventions
 

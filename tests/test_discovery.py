@@ -288,6 +288,40 @@ def test_boost_visibility_configs():
     assert be["expire_after"] == 300
 
 
+def test_airflow_imbalance_number_and_normal_offset_not_flagged():
+    b, d = make()
+    b.published.clear()
+    # the unit's own designed boost offset: 139 supply / 118 exhaust
+    d.on_decoded("31DA", FAN_ID, {"supply_flow": 139.0, "exhaust_flow": 118.0})
+    s = state(b)
+    assert s["orconbridge/32_153651/airflow_imbalance"] == "21.0"
+    assert s["orconbridge/32_153651/airflow_imbalance_alert"] == "0"
+
+
+def test_airflow_gross_imbalance_is_flagged():
+    b, d = make()
+    b.published.clear()
+    d.on_decoded("31DA", FAN_ID, {"supply_flow": 140.0, "exhaust_flow": 60.0})
+    assert state(b)["orconbridge/32_153651/airflow_imbalance"] == "80.0"
+    assert state(b)["orconbridge/32_153651/airflow_imbalance_alert"] == "1"
+
+
+def test_airflow_imbalance_not_flagged_when_unit_near_off():
+    b, d = make()
+    b.published.clear()
+    d.on_decoded("31DA", FAN_ID, {"supply_flow": 12.0, "exhaust_flow": 2.0})  # tiny flows
+    assert state(b)["orconbridge/32_153651/airflow_imbalance_alert"] == "0"
+
+
+def test_airflow_imbalance_configs():
+    b, _ = make()
+    n = config_for(b, "/sensor/orcon_32_153651/airflow_imbalance/config")
+    assert n["unit_of_measurement"] == "m³/h"
+    assert n["state_class"] == "measurement"
+    a = config_for(b, "/binary_sensor/orcon_32_153651/airflow_imbalance_alert/config")
+    assert a["device_class"] == "problem"
+
+
 def test_31da_decode_scales_and_publishes_state():
     b, d = make()
     b.published.clear()

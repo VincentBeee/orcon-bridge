@@ -51,6 +51,24 @@ views:
           - entity: sensor.orcon_hrc_exhaust_fan
             name: Exhaust fan
 
+      # How much air is actually moving, and whether the two sides match.
+      # `Imbalance` = supply − exhaust (m³/h): + = slight over-pressure,
+      # − = under-pressure. A modest offset is normal on this unit (supply
+      # and exhaust fan-rate params differ per mode); the `Airflow imbalance
+      # alert` in Diagnostics only trips on a gross mismatch. New entities
+      # (post-rename) take the woonkamer_ prefix — verify in Developer
+      # Tools -> States (filter "airflow") if they don't resolve.
+      - type: glance
+        title: Airflow
+        columns: 3
+        entities:
+          - entity: sensor.orcon_hrc_supply_airflow
+            name: Supply
+          - entity: sensor.orcon_hrc_exhaust_airflow
+            name: Exhaust
+          - entity: sensor.woonkamer_orcon_hrc_airflow_imbalance
+            name: Imbalance
+
       - type: entities
         title: Controls
         state_color: true
@@ -116,6 +134,7 @@ views:
         entities:
           - sensor.orcon_hrc_supply_airflow
           - sensor.orcon_hrc_exhaust_airflow
+          - sensor.woonkamer_orcon_hrc_airflow_imbalance
           - sensor.orcon_hrc_supply_fan
           - sensor.orcon_hrc_exhaust_fan
 
@@ -173,12 +192,14 @@ views:
             name: Fan status text
           - entity: sensor.orcon_hrc_boost_remaining
             name: Boost remaining
+          - entity: binary_sensor.woonkamer_orcon_hrc_airflow_imbalance_alert
+            name: Airflow imbalance
           - type: divider
           # Re-execs the bridge process (no SSH needed). Entity id is
           # HA-generated from the device name — added after the "Woonkamer"
           # rename, so it takes the woonkamer_ prefix. Verify in Developer
           # Tools -> States (filter "restart") if it doesn't resolve.
-          - entity: button.woonkamer_orcon_hrc_restart
+          - entity: button.woonkamer_orcon_hrc_restart_bridge
             name: Restart bridge
 
       # Unit configuration parameters — read-only `sensor`s, except comfort

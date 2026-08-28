@@ -54,6 +54,16 @@ BYPASS_MODES = ["auto", "open", "closed"]
 _BYPASS_CMD = {"auto": "bypass_auto", "open": "bypass_open", "closed": "bypass_close"}
 _BYPASS_BY_PARAM = {0: "auto", 1: "open", 2: "closed"}
 
+# Airflow imbalance (supply − exhaust, m³/h). An HRV should move roughly
+# equal air both ways. This unit runs a *deliberate* per-mode offset (the
+# supply/exhaust fan-rate params 3D–44 differ — e.g. boost is 100 % supply /
+# 85 % exhaust ≈ +21 m³/h), so the `airflow_imbalance_alert` binary only
+# trips on a GROSS mismatch — a failed fan, a blocked duct, one filter far
+# more clogged than the other — not that normal offset. Tune if it nags.
+_IMBALANCE_FLAG_ABS = 45.0    # m³/h
+_IMBALANCE_FLAG_FRAC = 0.35   # of the mean of supply & exhaust
+_IMBALANCE_MIN_FLOW = 30.0    # below this the unit is basically off — don't flag
+
 # 31DA fields we surface as sensors:
 #   key -> (name, unit, device_class, icon, display_precision, scale)
 # scale multiplies the ramses_rf value before publish (fractions -> %).
@@ -117,9 +127,11 @@ _ENTITY_OBJECTS = [
     ("sensor", "filter_days"),
     ("sensor", "mode"),
     ("sensor", "boost_ends_at"),
+    ("sensor", "airflow_imbalance"),
     ("binary_sensor", "filter_dirty"),
     ("binary_sensor", "fault"),
     ("binary_sensor", "boost_active"),
+    ("binary_sensor", "airflow_imbalance_alert"),
     *[("sensor", key) for key in _SENSORS_31DA],
     *[("number" if pid in _WRITABLE_PARAMS else "sensor", f"param_{pid}")
       for pid in PARAMS],
@@ -325,6 +337,25 @@ class HaDiscoveryPublisher:
             "device_class": "timestamp",
             "expire_after": 300,
             "icon": "mdi:timer-sand",
+        })
+        # Supply − exhaust airflow. 0 = balanced; + = more supply (slight
+        # over-pressure), − = more extract (under-pressure). See the
+        # _IMBALANCE_* note above for what the alert flags.
+        self._cfg("sensor", "airflow_imbalance", {
+            "name": "Airflow imbalance",
+            "state_topic": f"{self.base}/airflow_imbalance",
+            "unit_of_measurement": "m³/h",
+            "state_class": "measurement",
+            "suggested_display_precision": 1,
+            "icon": "mdi:scale-unbalanced",
+        })
+        self._cfg("binary_sensor", "airflow_imbalance_alert", {
+            "name": "Airflow imbalance alert",
+            "state_topic": f"{self.base}/airflow_imbalance_alert",
+            "payload_on": "1", "payload_off": "0",
+            "device_class": "problem",
+            "entity_category": "diagnostic",
+            "icon": "mdi:scale-unbalanced",
         })
         self._cfg("binary_sensor", "filter_dirty", {
             "name": "Filter dirty",
@@ -632,6 +663,19 @@ class HaDiscoveryPublisher:
             self._bridge.publish(f"{self.base}/boost_ends_at", "", retain=True)
             self._attrs.pop("boost_ends_at", None)
 
+    def _update_airflow_balance(self, supply, exhaust) -> None:
+        """Publish supply−exhaust airflow (m³/h) and flag a gross imbalance."""
+        if not (isinstance(supply, (int, float)) and isinstance(exhaust, (int, float))):
+            return
+        delta = round(supply - exhaust, 1)
+        mean = (supply + exhaust) / 2
+        self.publish_state("airflow_imbalance", delta)
+        self._attrs["airflow_imbalance"] = delta
+        flagged = mean >= _IMBALANCE_MIN_FLOW and (
+            abs(delta) >= _IMBALANCE_FLAG_ABS
+            or abs(delta) >= _IMBALANCE_FLAG_FRAC * mean)
+        self.publish_state("airflow_imbalance_alert", "1" if flagged else "0")
+
     def on_decoded(self, code: str, src: str, decoded: dict) -> None:
         """Route one decoded frame's fields to state topics."""
         self._note_confirmation(code, decoded)
@@ -657,6 +701,8 @@ class HaDiscoveryPublisher:
                 self.publish_state(key, val)
                 self._attrs[_ATTR_KEYS_31DA[key]] = val
             self._update_boost(decoded.get("remaining_mins"))
+            self._update_airflow_balance(decoded.get("supply_flow"),
+                                         decoded.get("exhaust_flow"))
             self._publish_attrs()
             # NB: the bypass *mode* select is driven by param 4B (auto/open/
             # closed) — position alone can't tell "auto" from "forced".
