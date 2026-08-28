@@ -26,11 +26,20 @@ class FakeBridge:
         self.frames.append(frame)
 
 
-def make():
+def make(on_restart=None):
     b = FakeBridge()
-    d = HaDiscoveryPublisher(b, "homeassistant", FAN_ID, REMOTE_ID)
+    d = HaDiscoveryPublisher(b, "homeassistant", FAN_ID, REMOTE_ID,
+                             on_restart=on_restart)
     d.setup_all()
     return b, d
+
+
+def _fire(b, d, topic, payload):
+    """Invoke a command topic callback, then kill the confirmation timer so
+    it doesn't linger past the test."""
+    b.subs[topic](topic, payload)
+    if d._pending_timer is not None:
+        d._pending_timer.cancel()
 
 
 def config_for(b, needle):
@@ -57,6 +66,7 @@ def test_setup_publishes_configs_and_subscribes_commands():
     assert any("/fan/orcon_32_153651/fan/config" in t for t in cfgs)
     assert any("/select/orcon_32_153651/bypass/config" in t for t in cfgs)
     assert any("/button/orcon_32_153651/filter_reset/config" in t for t in cfgs)
+    assert any("/button/orcon_32_153651/restart/config" in t for t in cfgs)
     assert any("/number/orcon_32_153651/param_75/config" in t for t in cfgs)
     assert any("/sensor/orcon_32_153651/param_31/config" in t for t in cfgs)
     assert any("/event/orcon_32_153651/activity/config" in t for t in cfgs)
@@ -67,6 +77,7 @@ def test_setup_publishes_configs_and_subscribes_commands():
         "orconbridge/32_153651/boost_minutes/set",
         "orconbridge/32_153651/boost_start",
         "orconbridge/32_153651/filter_reset",
+        "orconbridge/32_153651/restart",
         "orconbridge/32_153651/param/75/set",
     }
     # every config must be valid JSON with a device block
@@ -121,7 +132,7 @@ def test_event_entity_declares_activity_types():
     b, _ = make()
     ev = config_for(b, "/event/orcon_32_153651/activity/config")
     assert "mode_changed" in ev["event_types"]
-    assert "boost_start" in ev["event_types"]
+    assert {"command_sent", "command_confirmed", "command_unconfirmed"} <= set(ev["event_types"])
     assert ev["state_topic"] == "orconbridge/32_153651/event"
 
 
@@ -139,12 +150,53 @@ def test_every_numeric_sensor_carries_state_class():
         "entity_category"] == "diagnostic"
 
 
-def test_preset_command_sends_expected_frame_and_logs_activity():
-    b, _ = make()
+def test_preset_command_sends_frame_then_status_probe_and_logs_sent():
+    b, d = make()
+    _fire(b, d, "orconbridge/32_153651/fan/preset/set", "high")
+    assert b.frames[0] == " I --- 37:014452 32:153651 --:------ 22F1 003 000404"
+    assert b.frames[1] == " RQ --- 37:014452 32:153651 --:------ 31DA 001 00"  # confirmation probe
+    ev = events(b)[-1]
+    assert ev["event_type"] == "command_sent"
+    assert ev["command"] == "Ventilation → high"
+
+
+def test_command_sent_then_confirmed_by_status_frame():
+    b, d = make()
+    _fire(b, d, "orconbridge/32_153651/fan/preset/set", "high")
+    d.on_decoded("31DA", FAN_ID, {"fan_info": "speed 3, high"})
+    conf = [e for e in events(b) if e["event_type"] == "command_confirmed"][-1]
+    assert conf["command"] == "Ventilation → high"
+    assert conf["detail"] == "speed 3, high"
+    assert d._pending is None
+
+
+def test_command_unconfirmed_when_unit_stays_silent():
+    b, d = make()
     b.subs["orconbridge/32_153651/fan/preset/set"]("t", "high")
-    assert b.frames == [" I --- 37:014452 32:153651 --:------ 22F1 003 000404"]
-    assert events(b)[-1]["event_type"] == "mode_set"
-    assert events(b)[-1]["mode"] == "high"
+    label = d._pending[0]
+    d._confirmation_timeout(label)          # simulate the timer firing
+    unconf = [e for e in events(b) if e["event_type"] == "command_unconfirmed"][-1]
+    assert unconf["command"] == "Ventilation → high"
+    assert d._pending is None
+
+
+def test_boost_target_high_is_index_4_and_confirms_on_remaining_mins():
+    b, d = make()
+    _fire(b, d, "orconbridge/32_153651/boost_start", "PRESS")
+    assert b.frames[0] == " I --- 37:014452 32:153651 --:------ 22F3 007 00121E04040404"
+    d.on_decoded("31DA", FAN_ID, {"fan_info": "speed 3 temporary override",
+                                  "remaining_mins": 30})
+    conf = [e for e in events(b) if e["event_type"] == "command_confirmed"][-1]
+    assert "30 min remaining" in conf["detail"]
+
+
+def test_restart_button_calls_hook_and_marks_offline():
+    calls = []
+    b, d = make(on_restart=lambda: calls.append(1))
+    b.subs["orconbridge/32_153651/restart"]("t", "PRESS")
+    assert calls == [1]
+    assert ("orconbridge/32_153651/availability", "offline", True) in b.published
+    assert events(b)[-1]["event_type"] == "bridge_restart"
 
 
 def test_bad_preset_sends_nothing():
@@ -155,29 +207,32 @@ def test_bad_preset_sends_nothing():
 
 def test_fan_onoff_off_then_on():
     b, d = make()
-    b.subs["orconbridge/32_153651/fan/set"]("t", "OFF")
-    assert b.frames[-1] == " I --- 37:014452 32:153651 --:------ 22F1 003 000004"
+    # each acting command sends the 22F1 frame then a 31DA confirmation probe
+    _fire(b, d, "orconbridge/32_153651/fan/set", "OFF")
+    assert b.frames[-2] == " I --- 37:014452 32:153651 --:------ 22F1 003 000004"
     # with no prior preset seen, "ON" falls back to low
-    b.subs["orconbridge/32_153651/fan/set"]("t", "ON")
-    assert b.frames[-1] == " I --- 37:014452 32:153651 --:------ 22F1 003 000204"
+    _fire(b, d, "orconbridge/32_153651/fan/set", "ON")
+    assert b.frames[-2] == " I --- 37:014452 32:153651 --:------ 22F1 003 000204"
     # already running -> a second "ON" is a no-op
     d._last_mode = "low"
     n = len(b.frames)
-    b.subs["orconbridge/32_153651/fan/set"]("t", "ON")
+    _fire(b, d, "orconbridge/32_153651/fan/set", "ON")
     assert len(b.frames) == n
 
 
 def test_bypass_and_filter_reset_commands():
-    b, _ = make()
-    b.subs["orconbridge/32_153651/bypass/set"]("t", "closed")
-    b.subs["orconbridge/32_153651/filter_reset"]("t", "PRESS")
+    b, d = make()
+    _fire(b, d, "orconbridge/32_153651/bypass/set", "closed")
+    _fire(b, d, "orconbridge/32_153651/filter_reset", "PRESS")
     assert b.frames == [
         " W --- 37:014452 32:153651 --:------ 22F7 003 0000EF",
+        " RQ --- 37:014452 32:153651 --:------ 2411 003 00004B",   # confirm bypass via param 4B
         " W --- 37:014452 32:153651 --:------ 10D0 002 00FF",
+        " RQ --- 37:014452 32:153651 --:------ 10D0 002 0000",     # confirm filter counter
     ]
     assert ("orconbridge/32_153651/bypass", "closed", False) in b.published
-    types = [e["event_type"] for e in events(b)]
-    assert types == ["bypass_set", "filter_reset"]
+    cmds = [e["command"] for e in events(b) if e["event_type"] == "command_sent"]
+    assert cmds == ["Bypass → closed", "Filter counter reset"]
 
 
 def test_bypass_mode_state_comes_from_param_4b():
@@ -189,12 +244,14 @@ def test_bypass_mode_state_comes_from_param_4b():
 
 
 def test_boost_minutes_then_start():
-    b, _ = make()
+    b, d = make()
     b.subs["orconbridge/32_153651/boost_minutes/set"]("t", "45")
-    b.subs["orconbridge/32_153651/boost_start"]("t", "PRESS")
-    assert b.frames == [" I --- 37:014452 32:153651 --:------ 22F3 007 00122D03040404"]
+    _fire(b, d, "orconbridge/32_153651/boost_start", "PRESS")
+    assert b.frames[0] == " I --- 37:014452 32:153651 --:------ 22F3 007 00122D04040404"
+    assert b.frames[1] == " RQ --- 37:014452 32:153651 --:------ 31DA 001 00"
     ev = events(b)[-1]
-    assert (ev["event_type"], ev["minutes"], ev["target"]) == ("boost_start", 45, "high")
+    assert ev["event_type"] == "command_sent"
+    assert ev["command"] == "Boost 45 min @ high"
 
 
 def test_31da_decode_scales_and_publishes_state():
@@ -224,14 +281,14 @@ def test_param_75_is_a_writable_number_entity():
 
 def test_param_75_set_command_sends_w2411_and_reads_back():
     b, d = make()
-    b.subs["orconbridge/32_153651/param/75/set"](
-        "orconbridge/32_153651/param/75/set", "21.5")
+    _fire(b, d, "orconbridge/32_153651/param/75/set", "21.5")
     assert b.frames == [
         " W --- 37:014452 32:153651 --:------ 2411 023 "
         "0000750092000008660000000000000BB8000000010001",
         " RQ --- 37:014452 32:153651 --:------ 2411 003 000075",
     ]
     assert ("orconbridge/32_153651/param/75", "21.5", False) in b.published
+    assert events(b)[-1]["command"] == "Comfort temperature (param 75) → 21.5°C"
 
 
 def test_param_75_set_rejects_out_of_range_without_sending():

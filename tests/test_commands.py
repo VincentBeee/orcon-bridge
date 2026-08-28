@@ -39,18 +39,27 @@ def test_filter_reset_frame():
         " W --- 37:014452 32:153651 --:------ 10D0 002 00FF"
 
 
-def test_build_boost_reproduces_remote_captures():
-    # Stand 3 on the physical 15RF: 60 min, target high
+def test_build_boost_encoding():
+    # unit 0x12 = minutes, 0x52 = hours; count byte; target = 22F1 0..4 index
+    # (4 = high). Target index CONFIRMED live 2026-08-28 via 31DA fan_info.
+    # 60 min @ high:
     assert build_boost(REMOTE_ID, FAN_ID, 60, "high") == \
-        " I --- 37:014452 32:153651 --:------ 22F3 007 00123C03040404"
-    # Stand 2: 13 h, target medium
+        " I --- 37:014452 32:153651 --:------ 22F3 007 00123C04040404"
+    # 13 h @ medium (count 0x0D hours):
     assert build_boost(REMOTE_ID, FAN_ID, 13 * 60, "medium") == \
-        " I --- 37:014452 32:153651 --:------ 22F3 007 00520D02040404"
+        " I --- 37:014452 32:153651 --:------ 22F3 007 00520D03040404"
 
 
 def test_build_boost_sub_hour_uses_minute_unit():
     assert build_boost(REMOTE_ID, FAN_ID, 30, "high") == \
-        " I --- 37:014452 32:153651 --:------ 22F3 007 00121E03040404"
+        " I --- 37:014452 32:153651 --:------ 22F3 007 00121E04040404"
+
+
+def test_build_boost_target_index_matches_22f1_scheme():
+    # away/low/medium/high -> 1/2/3/4, same as the 22F1 index byte
+    for name, idx in (("away", 1), ("low", 2), ("medium", 3), ("high", 4)):
+        frame = build_boost(REMOTE_ID, FAN_ID, 10, name)
+        assert frame.endswith(f" 22F3 007 00120A{idx:02X}040404"), name
 
 
 def test_build_param_read_shape():

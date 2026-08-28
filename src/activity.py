@@ -21,22 +21,27 @@ logger = logging.getLogger("orcon.activity")
 
 # Must stay in sync with the `event_types` list on the HA MQTT `event`
 # entity (discovery.py). HA drops any payload whose event_type isn't here.
+#
+# Commands the bridge issues are logged in TWO steps so it's obvious when the
+# unit ignored one (Vincent's ask): `command_sent` when the RF frame goes
+# out, then `command_confirmed` (with what the fan reported back) or
+# `command_unconfirmed` if no read-back arrives before the timeout.
 EVENT_TYPES = [
-    "mode_set",        # we asked the fan to change speed
-    "mode_changed",    # the fan's reported speed changed (incl. physical remote)
-    "bypass_set",      # we asked the bypass to move
-    "bypass_changed",  # the bypass mode (param 4B) changed
-    "boost_start",     # we started a timed boost
-    "filter_reset",    # we reset the filter counter
+    "command_sent",         # RF frame transmitted (what we asked for)
+    "command_confirmed",    # the unit's read-back matched / came through
+    "command_unconfirmed",  # no read-back from the unit before the timeout
+    "mode_changed",         # the fan's reported speed changed on its own (incl. physical remote)
+    "bypass_changed",       # the bypass mode (param 4B) changed on its own
+    "bridge_restart",       # the bridge was asked to restart (from HA)
 ]
 
 _HUMAN = {
-    "mode_set": "Ventilation set to {mode}",
+    "command_sent": "→ {command} — signal sent to unit",
+    "command_confirmed": "✓ {command} — unit confirmed: {detail}",
+    "command_unconfirmed": "⚠ {command} — NO confirmation from unit after {timeout}s",
     "mode_changed": "Ventilation changed to {mode} (was {previous})",
-    "bypass_set": "Bypass set to {mode}",
     "bypass_changed": "Bypass changed to {mode} (was {previous})",
-    "boost_start": "Boost started: {minutes} min @ {target}",
-    "filter_reset": "Filter counter reset",
+    "bridge_restart": "Bridge restart requested from Home Assistant",
 }
 
 

@@ -26,7 +26,8 @@ from parser import (  # noqa: E402
     PAYLOADS_AVAILABLE, payloads_import_error,
 )
 from commands import (  # noqa: E402
-    KNOWN_COMMANDS, PARAMS, build_boost, build_param_read, build_param_write,
+    KNOWN_COMMANDS, PARAMS, REQUEST_STATUS,
+    build_boost, build_param_read, build_param_write,
 )
 from discovery import HaDiscoveryPublisher  # noqa: E402
 from activity import ActivityLog  # noqa: E402
@@ -70,6 +71,42 @@ def add_file_logging(cfg: dict) -> None:
 
 def _activity_for(cfg: dict, bridge) -> ActivityLog:
     return ActivityLog(bridge, f"orconbridge/{cfg['fan_id'].replace(':', '_')}")
+
+
+def _probe_and_report(cfg: dict, bridge, label: str, wait: float = 4.0) -> None:
+    """After a one-shot command: RQ the fan's status and report what it says
+    back, as a log line + a command_confirmed / command_unconfirmed activity
+    entry. So `--send high` / `--boost` tell you whether the unit actually
+    took the command, not just that a frame went out."""
+    seen: dict = {}
+
+    def on_frame(frame: str, _ts: str) -> None:
+        f = split_frame(frame)
+        if f and f.src == cfg["fan_id"] and f.code == "31DA":
+            d = decode_frame(frame) or {}
+            if d.get("fan_info"):
+                seen["d"] = d
+
+    bridge.on_rx_frame(on_frame)
+    bridge.send_frame(REQUEST_STATUS.build(cfg["remote_id"], cfg["fan_id"]))
+    deadline = time.time() + wait
+    while time.time() < deadline and "d" not in seen:
+        time.sleep(0.1)
+
+    act = _activity_for(cfg, bridge)
+    d = seen.get("d")
+    if not d:
+        logger.warning("NO confirmation from the unit — no 31DA came back. "
+                       "The fan may have ignored the command.")
+        act.record("command_unconfirmed", command=label, timeout=int(wait))
+        return
+    detail = d["fan_info"]
+    if d.get("remaining_mins"):
+        detail += f", {d['remaining_mins']} min remaining"
+    if d.get("bypass_position") is not None:
+        detail += f", bypass {round(d['bypass_position'] * 100)}%"
+    logger.info("Unit confirms: %s", detail)
+    act.record("command_confirmed", command=label, detail=detail)
 
 
 def _require_payloads() -> None:
@@ -117,6 +154,7 @@ def run_send_once(cfg: dict, command_name: str) -> None:
     if command_name not in KNOWN_COMMANDS:
         logger.error("Unknown command '%s'. Known: %s", command_name, list(KNOWN_COMMANDS))
         sys.exit(1)
+    _require_payloads()
 
     bridge = RamsesMqttBridge(cfg["mqtt_host"], cfg["mqtt_port"], cfg["gateway_id"],
                                cfg["mqtt_username"], cfg["mqtt_password"])
@@ -125,39 +163,40 @@ def run_send_once(cfg: dict, command_name: str) -> None:
     time.sleep(1)  # let the connection settle before publishing
 
     frame = KNOWN_COMMANDS[command_name].build(cfg["remote_id"], cfg["fan_id"])
+    label = f"{command_name} (cli)"
+    _activity_for(cfg, bridge).record("command_sent", command=label)
     bridge.send_frame(frame)
-    if command_name in ("off", "away", "low", "medium", "high"):
-        _activity_for(cfg, bridge).record("mode_set", mode=command_name, source="cli")
-    elif command_name.startswith("bypass_"):
-        _activity_for(cfg, bridge).record(
-            "bypass_set", mode=command_name.removeprefix("bypass_"), source="cli")
-    elif command_name == "filter_reset":
-        _activity_for(cfg, bridge).record("filter_reset", source="cli")
+    logger.info("Sent '%s' (%s).", command_name, frame.strip())
 
-    time.sleep(1)
+    if command_name in ("off", "away", "low", "medium", "high") \
+            or command_name.startswith("bypass_"):
+        _probe_and_report(cfg, bridge, label)
+    else:
+        logger.info("Confirm via a follow-up --read-only run — see CLAUDE.md.")
+
+    time.sleep(0.5)
     bridge.loop_stop()
-    logger.info("Sent '%s' (%s). Confirm physically at the unit and/or via a "
-                "follow-up read-only run — see CLAUDE.md testing steps.",
-                command_name, frame.strip())
 
 
 def run_boost(cfg: dict, spec: str) -> None:
     """--boost 30 or --boost 30:high  (minutes[:target])"""
+    _require_payloads()
     minutes, _, target = spec.partition(":")
-    frame = build_boost(cfg["remote_id"], cfg["fan_id"], int(minutes), target or "high")
+    target = target or "high"
+    frame = build_boost(cfg["remote_id"], cfg["fan_id"], int(minutes), target)
 
     bridge = RamsesMqttBridge(cfg["mqtt_host"], cfg["mqtt_port"], cfg["gateway_id"],
                                cfg["mqtt_username"], cfg["mqtt_password"])
     bridge.connect()
     bridge.loop_start()
     time.sleep(1)
+    label = f"Boost {minutes} min @ {target} (cli)"
+    _activity_for(cfg, bridge).record("command_sent", command=label)
     bridge.send_frame(frame)
-    _activity_for(cfg, bridge).record("boost_start", minutes=int(minutes),
-                                      target=target or "high", source="cli")
-    time.sleep(1)
+    logger.info("Sent boost (%s).", frame.strip())
+    _probe_and_report(cfg, bridge, label)
+    time.sleep(0.5)
     bridge.loop_stop()
-    logger.info("Sent boost (%s). Confirm via --read-only (31DA remaining_mins).",
-                frame.strip())
 
 
 def run_scan_params(cfg: dict) -> None:
@@ -291,6 +330,25 @@ def run_remove_ha(cfg: dict) -> None:
                 "`python src/main.py` to recreate them.", len(topics))
 
 
+def _restart_process() -> None:
+    """Re-exec ourselves in place (same PID, systemd not involved). Wired to
+    the HA 'Restart bridge' button so a wedged bridge can be kicked without
+    SSH. The small delay lets the 'offline' availability publish flush so HA
+    visibly blips the entities unavailable -> available."""
+    logger.warning("Restarting bridge now (re-exec %s %s)", sys.executable, sys.argv)
+
+    def _boom() -> None:
+        try:
+            os.execv(sys.executable, [sys.executable, *sys.argv])
+        except Exception:
+            logger.exception("re-exec failed; exiting for systemd to restart")
+            os._exit(1)
+
+    t = threading.Timer(1.0, _boom)
+    t.daemon = True
+    t.start()
+
+
 def run_full_bridge(cfg: dict) -> None:
     add_file_logging(cfg)
     _require_payloads()
@@ -300,7 +358,8 @@ def run_full_bridge(cfg: dict) -> None:
                     "offline")
     discovery = HaDiscoveryPublisher(bridge, cfg["ha_discovery_prefix"],
                                      cfg["fan_id"], cfg["remote_id"],
-                                     _activity_for(cfg, bridge))
+                                     _activity_for(cfg, bridge),
+                                     on_restart=_restart_process)
 
     # Trust fan state only from the fan; CO2 (1298) comes from the remote.
     trusted = {cfg["fan_id"]: None, cfg["remote_id"]: {"1298"}}

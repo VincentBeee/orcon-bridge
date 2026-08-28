@@ -63,14 +63,24 @@ BYPASS_AUTO = RawCommand("W", "22F7", "00FFEF")
 REQUEST_FILTER_STATUS = RawCommand("RQ", "10D0", "0000")
 FILTER_RESET = RawCommand("W", "10D0", "00FF")
 
+# Ask the fan for an immediate status frame. CONFIRMED 2026-08-28: the unit
+# answers `RQ 31DA 00` with a full `RP 31DA` (fan_info, remaining_mins, fan
+# speeds) within ~150 ms — used to confirm a command actually landed rather
+# than waiting for the fan's own sparse broadcast.
+REQUEST_STATUS = RawCommand("RQ", "31DA", "00")
+
 # Timed boost / temporary override (code 22F3). Structure from live 15RF
 # captures:  00 <unit> <count> <target> 04 04 04
 #   unit   0x12 = count is minutes, 0x52 = count is hours  (bit 0x40 = hours)
 #   count  1..255
-#   target fan mode, ORCON scheme: 0=away 1=low 2=medium 3=high
+#   target fan mode — SAME 0..4 index as 22F1 (0=off 1=away 2=low 3=medium
+#          4=high), NOT the 0..3 "ORCON scheme". CONFIRMED live 2026-08-28 by
+#          31DA fan_info read-back: target 2 -> "speed 1" (19%), 3 -> "speed 2"
+#          (40%), 4 -> "speed 3, high" (100/85%). The earlier 0..3 mapping
+#          sent "high" as byte 3 and the fan only went to medium.
 # Observed from the remote: Stand 1 = 60min/low, Stand 2 = 13h/medium,
 # Stand 3 = 60min/high. Hand-built durations still to be verified live.
-_BOOST_TARGETS = {"away": 0, "low": 1, "medium": 2, "high": 3}
+_BOOST_TARGETS = {"away": 1, "low": 2, "medium": 3, "high": 4}
 
 
 def build_boost(from_id: str, to_id: str, minutes: int, target: str = "high") -> str:

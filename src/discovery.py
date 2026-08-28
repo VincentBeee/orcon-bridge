@@ -10,6 +10,13 @@ frames into state-topic updates.
   command (HA->us) : orconbridge/<slug>/<key>/set
   activity stream  : orconbridge/<slug>/event   (JSON, -> HA `event` entity)
 
+Every command the bridge issues is logged twice on the activity stream:
+`command_sent` when the RF frame goes out, then `command_confirmed` (with
+what the unit reported back — the bridge fires an RQ straight after) or
+`command_unconfirmed` if nothing comes back before `_CONFIRM_TIMEOUT`, so an
+ignored command is obvious. A `Restart bridge` button (-> on_restart hook in
+main.py) lets HA kick the process without SSH.
+
 The ventilation control is a real HA `fan` entity (on/off + preset speeds),
 not a `select` — one control that HA renders as a fan card and drives by
 voice. Live readings ride along on `orconbridge/<slug>/fan/attributes`
@@ -24,12 +31,15 @@ See https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery
 
 import json
 import logging
+import threading
 
 from activity import EVENT_TYPES, ActivityLog
 from commands import (
     KNOWN_COMMANDS,
     PARAMS,
     FILTER_RESET,
+    REQUEST_FILTER_STATUS,
+    REQUEST_STATUS,
     build_boost,
     build_param_read,
     build_param_write,
@@ -100,6 +110,7 @@ _ENTITY_OBJECTS = [
     ("number", "boost_minutes"),
     ("button", "boost_start"),
     ("button", "filter_reset"),
+    ("button", "restart"),
     ("event", "activity"),
     ("sensor", "co2"),
     ("sensor", "filter_days"),
@@ -124,8 +135,13 @@ _LEGACY_ENTITY_OBJECTS = [
 
 
 class HaDiscoveryPublisher:
+    # How long to wait for the unit's read-back before logging a command as
+    # unconfirmed. The fan answers RQ 31DA / RQ 2411 in well under a second;
+    # 20 s is slack for RF retries + a busy bus.
+    _CONFIRM_TIMEOUT = 20
+
     def __init__(self, bridge, prefix: str, fan_id: str, remote_id: str,
-                 activity: ActivityLog | None = None):
+                 activity: ActivityLog | None = None, on_restart=None):
         self._bridge = bridge
         self.prefix = prefix
         self.fan_id = fan_id
@@ -139,6 +155,12 @@ class HaDiscoveryPublisher:
         self._last_bypass: str | None = None
         self._attrs: dict = {}                 # -> fan json_attributes_topic
         self._activity = activity or ActivityLog(bridge, self.base)
+        self._on_restart = on_restart
+        # One in-flight command awaiting the unit's read-back:
+        #   (label, predicate(code, decoded) -> detail str | None)
+        self._pending: tuple | None = None
+        self._pending_timer: threading.Timer | None = None
+        self._pending_lock = threading.Lock()
 
         self._device = {
             "identifiers": [f"orcon_{self.slug}"],
@@ -214,6 +236,16 @@ class HaDiscoveryPublisher:
             "command_topic": f"{self.base}/filter_reset",
             "entity_category": "config",
             "icon": "mdi:air-filter",
+        })
+        # Kick the bridge from the HA UI when it's misbehaving, so Vincent
+        # doesn't have to SSH in. The process re-execs itself (see main.py
+        # on_restart) — systemd isn't involved.
+        self._cfg("button", "restart", {
+            "name": "Restart bridge",
+            "command_topic": f"{self.base}/restart",
+            "entity_category": "diagnostic",
+            "device_class": "restart",
+            "icon": "mdi:restart",
         })
 
         # --- activity / logbook -----------------------------------------
@@ -330,11 +362,80 @@ class HaDiscoveryPublisher:
         b.subscribe(f"{base}/boost_minutes/set", self._on_boost_minutes_cmd)
         b.subscribe(f"{base}/boost_start", self._on_boost_start_cmd)
         b.subscribe(f"{base}/filter_reset", self._on_filter_reset_cmd)
+        b.subscribe(f"{base}/restart", self._on_restart_cmd)
         for pid in _WRITABLE_PARAMS:
             b.subscribe(f"{base}/param/{pid}/set", self._on_param_write_cmd)
 
     def _send(self, cmd) -> None:
         self._bridge.send_frame(cmd.build(self.remote_id, self.fan_id))
+
+    # ---- command -> "sent" / "confirmed" / "unconfirmed" -----------------
+
+    def _expect(self, label: str, probe: str | None, want, timeout: float | None = None):
+        """Log `label` as sent, fire `probe` (an RQ that pulls the unit's
+        read-back), and arm a timer. `want(code, decoded)` returns a detail
+        string once a frame proves the command landed, else None. If no frame
+        satisfies it before `timeout`, the command is logged as unconfirmed.
+        Vincent's ask: make an ignored command obvious."""
+        with self._pending_lock:
+            if self._pending_timer is not None:
+                self._pending_timer.cancel()
+            self._pending = (label, want)
+            t = threading.Timer(timeout or self._CONFIRM_TIMEOUT,
+                                self._confirmation_timeout, args=(label,))
+            t.daemon = True
+            self._pending_timer = t
+            t.start()
+        self._activity.record("command_sent", command=label)
+        if probe:
+            self._bridge.send_frame(probe)
+
+    def _note_confirmation(self, code: str, decoded: dict) -> None:
+        """Called for every decoded fan frame — resolves a pending command."""
+        with self._pending_lock:
+            if self._pending is None:
+                return
+            label, want = self._pending
+            try:
+                detail = want(code, decoded)
+            except Exception:  # a predicate must never break frame routing
+                detail = None
+            if detail is None:
+                return
+            if self._pending_timer is not None:
+                self._pending_timer.cancel()
+            self._pending = None
+            self._pending_timer = None
+        self._activity.record("command_confirmed", command=label, detail=str(detail))
+
+    def _confirmation_timeout(self, label: str) -> None:
+        with self._pending_lock:
+            if self._pending is None or self._pending[0] != label:
+                return
+            self._pending = None
+            self._pending_timer = None
+        self._activity.record("command_unconfirmed", command=label,
+                              timeout=int(self._CONFIRM_TIMEOUT))
+
+    @staticmethod
+    def _want_fan_info(code: str, d: dict):
+        return d.get("fan_info") if code == "31DA" and d.get("fan_info") else None
+
+    @staticmethod
+    def _want_boost(code: str, d: dict):
+        if code == "31DA" and d.get("remaining_mins"):
+            return f"{d.get('fan_info') or 'override'}, {d['remaining_mins']} min remaining"
+        return None
+
+    @staticmethod
+    def _want_param(pid: str, unit: str):
+        def _w(code: str, d: dict):
+            if code == "2411" and str(d.get("parameter", "")).upper() == pid.upper():
+                return f"{d.get('value')} {unit}".strip()
+            return None
+        return _w
+
+    # ---- HA -> us : command handlers ----------------------------------
 
     def _on_fan_onoff_cmd(self, _topic: str, payload: str) -> None:
         on = payload.strip().upper() in ("ON", "1", "TRUE")
@@ -345,8 +446,10 @@ class HaDiscoveryPublisher:
         else:
             mode = "off"
         logger.info("HA -> fan %s (-> %s)", payload.strip(), mode)
-        self._activity.record("mode_set", mode=mode, source="ha")
         self._send(KNOWN_COMMANDS[mode])
+        self._expect(f"Ventilation → {mode}",
+                     REQUEST_STATUS.build(self.remote_id, self.fan_id),
+                     self._want_fan_info)
 
     def _on_fan_preset_cmd(self, _topic: str, payload: str) -> None:
         mode = payload.strip().lower()
@@ -355,8 +458,10 @@ class HaDiscoveryPublisher:
             return
         logger.info("HA -> set ventilation preset: %s", mode)
         self._last_preset = mode
-        self._activity.record("mode_set", mode=mode, source="ha")
         self._send(KNOWN_COMMANDS[mode])
+        self._expect(f"Ventilation → {mode}",
+                     REQUEST_STATUS.build(self.remote_id, self.fan_id),
+                     self._want_fan_info)
 
     def _on_bypass_cmd(self, _topic: str, payload: str) -> None:
         mode = payload.strip().lower()
@@ -364,12 +469,18 @@ class HaDiscoveryPublisher:
             logger.warning("Ignoring unknown bypass mode %r", payload)
             return
         logger.info("HA -> set bypass: %s", mode)
-        self._activity.record("bypass_set", mode=mode, source="ha")
         self._send(KNOWN_COMMANDS[_BYPASS_CMD[mode]])
         self._last_bypass = mode
-        self.publish_state("bypass", mode)  # optimistic; param 4B confirms on next poll
+        self.publish_state("bypass", mode)  # optimistic; param 4B confirms below
         self._attrs["bypass_mode"] = mode
         self._publish_attrs()
+        def _want_bypass(code: str, d: dict):
+            if code == "2411" and str(d.get("parameter", "")).upper() == "4B":
+                return _BYPASS_BY_PARAM.get(d.get("value"), d.get("value"))
+            return None
+
+        self._expect(f"Bypass → {mode}",
+                     build_param_read(self.remote_id, self.fan_id, "4B"), _want_bypass)
 
     def _on_boost_minutes_cmd(self, _topic: str, payload: str) -> None:
         try:
@@ -380,16 +491,34 @@ class HaDiscoveryPublisher:
                              retain=True)
 
     def _on_boost_start_cmd(self, _topic: str, _payload: str) -> None:
-        logger.info("HA -> start boost: %s min @ high", self._boost_minutes)
-        self._activity.record("boost_start", minutes=self._boost_minutes,
-                              target="high", source="ha")
+        mins = self._boost_minutes
+        logger.info("HA -> start boost: %s min @ high", mins)
         self._bridge.send_frame(
-            build_boost(self.remote_id, self.fan_id, self._boost_minutes, "high"))
+            build_boost(self.remote_id, self.fan_id, mins, "high"))
+        self._expect(f"Boost {mins} min @ high",
+                     REQUEST_STATUS.build(self.remote_id, self.fan_id),
+                     self._want_boost)
 
     def _on_filter_reset_cmd(self, _topic: str, _payload: str) -> None:
         logger.info("HA -> reset filter counter")
-        self._activity.record("filter_reset", source="ha")
         self._send(FILTER_RESET)
+
+        def _want(code: str, d: dict):
+            if code == "10D0" and d.get("remaining_days") is not None:
+                return f"{d['remaining_days']} days remaining"
+            return self._want_param("31", "days")(code, d)
+
+        self._expect("Filter counter reset",
+                     REQUEST_FILTER_STATUS.build(self.remote_id, self.fan_id), _want)
+
+    def _on_restart_cmd(self, _topic: str, _payload: str) -> None:
+        logger.warning("HA -> restart bridge requested")
+        self._activity.record("bridge_restart", source="ha")
+        self._bridge.publish(self.avail_topic, "offline", retain=True)
+        if self._on_restart:
+            self._on_restart()
+        else:
+            logger.warning("no restart hook wired; ignoring")
 
     def _on_param_write_cmd(self, topic: str, payload: str) -> None:
         # topic: orconbridge/<slug>/param/<pid>/set
@@ -405,9 +534,12 @@ class HaDiscoveryPublisher:
         logger.info("HA -> write param %s = %s", pid, value)
         self._bridge.send_frame(frame)
         self.publish_state(f"param/{pid}", value)  # optimistic
-        # Fast read-back instead of waiting for the 15-min poll — the RP flows
-        # back through on_decoded() and re-publishes param/<pid> from the fan.
-        self._bridge.send_frame(build_param_read(self.remote_id, self.fan_id, pid))
+        desc, _mn, _mx, _st, _dt, unit = PARAMS[pid]
+        # The RQ read-back flows through on_decoded() -> republishes param/<pid>
+        # from the fan, and satisfies the confirmation predicate.
+        self._expect(f"{desc} (param {pid}) → {value}{unit}",
+                     build_param_read(self.remote_id, self.fan_id, pid),
+                     self._want_param(pid, unit))
 
     # ---- us -> HA : state from decoded RAMSES frames -------------------
 
@@ -462,6 +594,8 @@ class HaDiscoveryPublisher:
 
     def on_decoded(self, code: str, src: str, decoded: dict) -> None:
         """Route one decoded frame's fields to state topics."""
+        self._note_confirmation(code, decoded)
+
         if code == "22F1" and decoded.get("fan_mode"):
             self._set_mode(decoded["fan_mode"])
 
