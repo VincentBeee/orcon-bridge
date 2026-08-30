@@ -1,7 +1,7 @@
 # Deploying to the Pi
 
 The bridge runs as a plain `systemd` service on the same Raspberry Pi as
-the MQTT broker and Home Assistant (`10.74.1.122`). No container.
+the MQTT broker and Home Assistant (`192.168.1.221`). No container.
 
 Paths below assume the checkout is `/home/vincentbee/orcon-bridge` and the
 Pi user is `vincentbee` — adjust `orcon-bridge.service` (and the commands)

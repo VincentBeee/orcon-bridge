@@ -41,10 +41,12 @@ for anything we haven't manually reverse-engineered yet.
 - **Orcon unit (FAN)**: `32:153651`
 - **Physical remote (REM, already bound to the fan)**: `37:014452`
 - **Our RAMSES_ESP gateway stick (HGI)**: `18:153896`
-- **MQTT broker**: `10.74.1.122:1883` (Mosquitto, running in Docker on the
-  Raspberry Pi that also runs Homebridge). No auth (`allow_anonymous true`).
+- **MQTT broker**: `192.168.1.221:1883` (was `10.74.1.122` until the LAN
+  was renumbered on 2026-08-30 — see note below). Mosquitto, running in
+  Docker on the Raspberry Pi that also runs Homebridge. No auth
+  (`allow_anonymous true`).
 - **Home Assistant**: also Docker on the same Pi, reachable at
-  `10.74.1.122:8123`. It already has the native MQTT integration
+  `192.168.1.221:8123`. It already has the native MQTT integration
   configured against the same broker.
 - **MQTT topics from the RAMSES_ESP gateway**:
   - `RAMSES/GATEWAY/18:153896/rx` — JSON `{"msg": "<raw frame>", "ts": "..."}`
@@ -312,7 +314,8 @@ There are also stale `script.orcon_*` entities from the old ramses_cc setup
    - Repo `git init`'d (branch `main`), pushed to
      `https://github.com/VincentBeee/orcon-bridge`. Commits carry **no
      `Co-Authored-By: Claude` trailer** (Vincent's rule).
-   - Pi = host `Homebridge` (`10.74.1.122`), user `vincentbee`, checkout
+   - Pi = host `Homebridge` (`192.168.1.221`, was `10.74.1.122` — see LAN
+     renumbering note above), user `vincentbee`, checkout
      `/home/vincentbee/orcon-bridge`, `.venv` (system Python 3.13),
      Debian 13. `.env` copied from `.env.example` (identical, no secrets),
      lives only on the Pi.
@@ -392,4 +395,9 @@ There are also stale `script.orcon_*` entities from the old ramses_cc setup
 - No secrets in code — MQTT broker has no auth currently, but leave room
   for a username/password in config in case that changes later.
 
-10.74.1.122:1883 = HA
+192.168.1.221:1883 = HA + MQTT broker (LAN renumbered 2026-08-30, was
+10.74.1.122; Pi's own deployed `.env` uses `MQTT_HOST=localhost` so the
+systemd service on the Pi was unaffected — only the Mac dev `.env`,
+`.env.example`, `main.py`'s fallback default, and the SSH alias `orcon-pi`
+needed the new IP. If MQTT/HA ever move off this Pi, `localhost` on the
+service would need to change too.)

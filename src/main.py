@@ -39,7 +39,7 @@ logger = logging.getLogger(__name__)
 def load_config() -> dict:
     load_dotenv()
     return {
-        "mqtt_host": os.environ.get("MQTT_HOST", "10.74.1.122"),
+        "mqtt_host": os.environ.get("MQTT_HOST", "192.168.1.221"),
         "mqtt_port": int(os.environ.get("MQTT_PORT", "1883")),
         "mqtt_username": os.environ.get("MQTT_USERNAME") or None,
         "mqtt_password": os.environ.get("MQTT_PASSWORD") or None,
