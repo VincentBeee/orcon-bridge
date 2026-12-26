@@ -276,7 +276,7 @@ def test_boost_clears_when_no_remaining_mins():
     d.on_decoded("31DA", FAN_ID, {"remaining_mins": None, "indoor_temp": 21.0})
     s = state(b)
     assert s["orconbridge/32_153651/boost_active"] == "OFF"
-    assert s["orconbridge/32_153651/boost_ends_at"] == ""   # retained value cleared
+    assert s["orconbridge/32_153651/boost_ends_at"] == "None"   # HA: unknown
 
 
 def test_boost_visibility_configs():

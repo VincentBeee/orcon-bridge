@@ -650,7 +650,7 @@ class HaDiscoveryPublisher:
         """From a 31DA's `remaining_mins`: drive the `Boost active` binary
         sensor and the `Boost ends` timestamp (now + remaining), so the HA
         UI shows a live countdown. Both retained; on boost end the timestamp
-        is cleared and its expire_after finishes it off."""
+        is set to unknown ("None")."""
         active = isinstance(remaining_mins, (int, float)) and remaining_mins > 0
         self.publish_state("boost_active", "ON" if active else "OFF", retain=True)
         self._attrs["boost_active"] = active
@@ -660,7 +660,9 @@ class HaDiscoveryPublisher:
             self.publish_state("boost_ends_at", iso, retain=True)
             self._attrs["boost_ends_at"] = iso
         else:
-            self._bridge.publish(f"{self.base}/boost_ends_at", "", retain=True)
+            # "None" = HA MQTT's explicit "unknown"; an empty payload is
+            # rejected by a timestamp sensor ("Invalid state message ''").
+            self._bridge.publish(f"{self.base}/boost_ends_at", "None", retain=True)
             self._attrs.pop("boost_ends_at", None)
 
     def _update_airflow_balance(self, supply, exhaust) -> None:
