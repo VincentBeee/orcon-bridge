@@ -389,11 +389,16 @@ There are also stale `script.orcon_*` entities from the old ramses_cc setup
    powered — the bridge kept RQ'ing into the void, HA showed stale values.
    Root cause = 0.4.9 doesn't retry Wi-Fi after a disconnect (fixed upstream
    in v0.5.3, issues #27/#47). Even healthy, 0.4.9 reconnected 8–13×/day
-   ("session taken over" in mosquitto). **Stick updated to v0.5.3 on
-   2026-12-26** via its own console OTA over USB (`ota version v0.5.3` +
-   `ota start`, lines end in `\r`; it downloads the release's
-   `ramses_esp.bin` from GitHub, keeps NVS Wi-Fi/MQTT config). Rollback =
-   same with `v0.4.9`. Stop `orcon-bridge` while driving the console.
+   ("session taken over" in mosquitto).
+   **Firmware: stick is on 0.4.9 — DON'T go to v0.5.3.** Tried 2026-12-26:
+   v0.5.3 fixed Wi-Fi reconnect but its **radio RX stalls** within ~10 min
+   (upstream #48/#50, open; triggered by bursts of host requests — our 15×
+   `RQ 2411` poll). MQTT stays "online", rx goes silent. Rolled back to
+   0.4.9 the same evening; the watchdog covers 0.4.9's Wi-Fi bug. Revisit
+   when a *non-prerelease* after v0.5.3 ships (v0.5.3-testd/-teste
+   reportedly fix the stall). OTA over USB console: `ota version vX.Y.Z` +
+   `ota start` (lines end `\r`; downloads the release's `ramses_esp.bin`
+   from GitHub; keeps NVS Wi-Fi/MQTT config). Stop `orcon-bridge` first.
    The stick is plugged into the **Pi's USB** (`/dev/ttyACM0`, ESP32-S3
    USB-JTAG/serial, by-id path in `.env.example`). Merely *opening* that
    serial port hard-resets it (`rst:0x15 USB_UART_CHIP_RESET`) — so reading
