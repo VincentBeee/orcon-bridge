@@ -31,6 +31,7 @@ from commands import (  # noqa: E402
 )
 from discovery import HaDiscoveryPublisher  # noqa: E402
 from activity import ActivityLog  # noqa: E402
+from gateway_watchdog import GatewayWatchdog  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
@@ -54,6 +55,12 @@ def load_config() -> dict:
         "log_file": os.environ.get("LOG_FILE", "orcon-bridge.log"),
         "log_max_bytes": int(os.environ.get("LOG_MAX_BYTES", str(1_000_000))),
         "log_backups": int(os.environ.get("LOG_BACKUPS", "5")),
+        # USB-reset the RAMSES_ESP stick (plugged into this Pi) when no rx
+        # frame arrives for this many minutes. 0 or empty port disables.
+        "gateway_serial": os.environ.get(
+            "GATEWAY_SERIAL",
+            "/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_98:A3:16:E6:59:28-if00"),
+        "gateway_watchdog_minutes": float(os.environ.get("GATEWAY_WATCHDOG_MINUTES", "15")),
     }
 
 
@@ -369,7 +376,17 @@ def run_full_bridge(cfg: dict) -> None:
     # Trust fan state only from the fan; CO2 (1298) comes from the remote.
     trusted = {cfg["fan_id"]: None, cfg["remote_id"]: {"1298"}}
 
+    watchdog = None
+    port, minutes = cfg["gateway_serial"], cfg["gateway_watchdog_minutes"]
+    if port and minutes > 0:
+        if os.path.exists(port):
+            watchdog = GatewayWatchdog(port, minutes * 60)
+        else:
+            logger.warning("Gateway watchdog disabled: %s not found.", port)
+
     def on_frame(frame: str, ts: str) -> None:
+        if watchdog:
+            watchdog.feed()  # any rx (incl. echoes of our own RQs) = gateway alive
         f = split_frame(frame)
         if not f or f.src not in trusted:
             return
@@ -408,6 +425,8 @@ def run_full_bridge(cfg: dict) -> None:
     bridge.send_frame(REQUEST_STATUS.build(cfg["remote_id"], cfg["fan_id"]))  # prime the sensors now
     threading.Thread(target=poll_loop, daemon=True).start()
     threading.Thread(target=status_poll_loop, daemon=True).start()
+    if watchdog:
+        watchdog.start()
     logger.info("Full bridge running: publishing state to HA via MQTT discovery.")
     try:
         while True:

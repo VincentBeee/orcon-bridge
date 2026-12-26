@@ -1,5 +1,6 @@
 paho-mqtt>=2.1.0
 python-dotenv>=1.0.1
+pyserial>=3.5   # gateway watchdog: USB reset of the RAMSES_ESP stick
 
 # ramses_rf is pinned to the PyPI wheel *by URL* on purpose. Raspberry Pi OS
 # ships /etc/pip.conf with `extra-index-url = https://www.piwheels.org/simple`,

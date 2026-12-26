@@ -383,6 +383,23 @@ There are also stale `script.orcon_*` entities from the old ramses_cc setup
    glance (supply / exhaust / imbalance) + imbalance on the airflow history
    graph + the alert in Diagnostics.
 
+11. **Gateway watchdog (USB reset of a silent RAMSES_ESP).** ✅ DONE 2026-12-26.
+   Incident: 2026-11-28 03:37 a Wi-Fi AP rebooted; the ESP (firmware
+   0.4.9) dropped off MQTT and **never reconnected for a month** while still
+   powered — the bridge kept RQ'ing into the void, HA showed stale values.
+   Root cause = 0.4.9 doesn't retry Wi-Fi after a disconnect (fixed upstream
+   in v0.5.3, issue #27 — stick NOT yet updated). Even healthy, 0.4.9
+   reconnected 8–13×/day ("session taken over" in mosquitto).
+   The stick is plugged into the **Pi's USB** (`/dev/ttyACM0`, ESP32-S3
+   USB-JTAG/serial, by-id path in `.env.example`). Merely *opening* that
+   serial port hard-resets it (`rst:0x15 USB_UART_CHIP_RESET`) — so reading
+   its console destroys the state you wanted to look at.
+   `src/gateway_watchdog.py`: every rx frame (incl. echoes of our 60 s
+   `RQ 31DA`) feeds it; after `GATEWAY_WATCHDOG_MINUTES` (15) of silence it
+   pulses RTS over USB, logs a WARNING, then waits a full window before the
+   next attempt (never a tight loop). Vincent's call: no logger, no HA
+   sensor — "I'll notice when it's broken".
+
 ## Style / conventions
 
 - Keep `commands.py`'s known-good frames as plain, well-commented string
