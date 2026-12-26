@@ -622,10 +622,13 @@ class HaDiscoveryPublisher:
             self._last_mode = mode
         if mode != "off":
             self._last_preset = mode
-        self.publish_state("mode", mode)
-        self._bridge.publish(f"{self.base}/fan/state", "OFF" if mode == "off" else "ON")
+        # Retained: the fan only reports its mode sparsely (31D9/22F1), so
+        # without retain HA shows the fan entity `unknown` after a restart.
+        self.publish_state("mode", mode, retain=True)
+        self._bridge.publish(f"{self.base}/fan/state", "OFF" if mode == "off" else "ON",
+                             retain=True)
         if mode != "off":
-            self._bridge.publish(f"{self.base}/fan/preset", mode)
+            self._bridge.publish(f"{self.base}/fan/preset", mode, retain=True)
 
     def _set_bypass(self, mode: str) -> None:
         if mode and mode != self._last_bypass:
@@ -634,7 +637,7 @@ class HaDiscoveryPublisher:
                                       previous=self._last_bypass)
             self._last_bypass = mode
         if mode:
-            self.publish_state("bypass", mode)
+            self.publish_state("bypass", mode, retain=True)
             self._attrs["bypass_mode"] = mode
             self._publish_attrs()
 
